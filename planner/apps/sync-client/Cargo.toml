@@ -1,0 +1,18 @@
+[package]
+name = "dayvector-sync-client"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# Keep server/Android locks independent while this client is tested on Linux.
+[workspace]
+resolver = "3"
+
+[dependencies]
+reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+uuid = { version = "=1.18.1", features = ["v4", "serde"] }
+zeroize = "=1.9.2"

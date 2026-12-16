@@ -1,0 +1,12 @@
+[package]
+name = "planner-mod-contract"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+semver = "=1.0.28"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

@@ -1,0 +1,3 @@
+/target
+/*.sqlite*
+/tests/__pycache__/

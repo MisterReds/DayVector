@@ -1,0 +1,10 @@
+{
+	admin off
+	auto_https off
+}
+
+https://{$DAYVECTOR_HOST:127.0.0.1}:{$DAYVECTOR_TLS_PORT:8443} {
+	bind {$DAYVECTOR_BIND:127.0.0.1}
+	tls {$DAYVECTOR_CERT} {$DAYVECTOR_KEY}
+	reverse_proxy 127.0.0.1:{$DAYVECTOR_PORT:4088}
+}

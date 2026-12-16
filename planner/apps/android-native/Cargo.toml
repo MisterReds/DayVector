@@ -1,0 +1,25 @@
+[package]
+name = "planner-android-native"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.21.1"
+ndk-sys = "=0.6.0"
+libc = "0.2"
+planner-domain = { path = "../../crates/domain" }
+planner-local-store = { path = "../../crates/local-store" }
+planner-mod-contract = { path = "../../crates/mod-contract" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+url = "=2.5.9"
+zeroize = "=1.9.2"
+dayvector-sync-client = { path = "../sync-client" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+planner-domain = { path = "../../crates/domain" }

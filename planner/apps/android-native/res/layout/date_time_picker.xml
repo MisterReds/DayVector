@@ -1,0 +1,21 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:padding="16dp">
+    <ScrollView android:layout_width="match_parent" android:layout_height="wrap_content">
+      <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+          android:orientation="vertical">
+        <TextView android:id="@+id/picker_heading" style="@style/PlannerSection" />
+        <DatePicker android:id="@+id/picker_date" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:datePickerMode="spinner" />
+        <TimePicker android:id="@+id/picker_time" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:timePickerMode="spinner" />
+        <TextView android:id="@+id/picker_error" style="@style/PlannerBody" android:textColor="@color/planner_overdue" />
+        <ToggleButton android:id="@+id/picker_confirm" style="@style/PlannerPrimaryButton"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+            android:textOff="Выбрать" android:textOn="Выбрать" android:textAllCaps="false" />
+        <ToggleButton android:id="@+id/picker_cancel" style="@style/PlannerSecondaryButton"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+            android:textOff="Отмена" android:textOn="Отмена" android:textAllCaps="false" />
+      </LinearLayout>
+    </ScrollView>
+</LinearLayout>

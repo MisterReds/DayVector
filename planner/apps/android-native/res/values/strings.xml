@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">DayVector</string>
+    <string name="today">Сегодня</string>
+    <string name="inbox">Входящие</string>
+    <string name="overdue">Просрочено</string>
+    <string name="timeline">Расписание</string>
+    <string name="add_task">＋ Задача</string>
+    <string name="today_empty">Пока нет планов на этот день. Нажми «＋ Задача» и укажи время и длительность.</string>
+    <string name="overdue_empty">Просроченных задач нет.</string>
+    <string name="inbox_empty">Здесь появятся открытые задачи. Нажми «＋ Задача», чтобы добавить первую.</string>
+    <string name="task">Задача</string>
+    <string name="title_label">Название</string>
+    <string name="deadline">Дедлайн</string>
+    <string name="no_deadline">Не назначен</string>
+    <string name="planned_block">Время в расписании</string>
+    <string name="no_block">Не запланировано</string>
+    <string name="checklist">Чек-лист</string>
+    <string name="checklist_empty">Пока без пунктов.</string>
+    <string name="note_label">Заметка и ссылки</string>
+    <string name="save_task">Сохранить</string>
+</resources>

@@ -1,0 +1,21 @@
+# Example only: prefer the deploy launcher to generate real paths, time zone and device ID.
+# Merge only the dayvector entry into the existing Hermes mcp_servers map.
+mcp_servers:
+  dayvector:
+    command: /ABS/DayVector/planner/integrations/hermes/.venv/bin/python
+    args:
+      - /ABS/DayVector/planner/integrations/hermes/server.py
+      - --local-port
+      - "4088"
+      - --token-file
+      - /ABS/private/dayvector-hermes.token
+      - --tz
+      - Etc/UTC
+      - --device-id
+      - 00000000-0000-4000-8000-000000000001
+    timeout: 15
+    tools:
+      include:
+        - list_tasks
+        - get_today
+        - create_inbox_task

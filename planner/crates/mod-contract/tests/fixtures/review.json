@@ -1,0 +1,10 @@
+{
+  "manifestVersion":"1.0.0",
+  "id":"org.example.review",
+  "version":"1.0.0",
+  "hostApi":">=1.0.0 <2.0.0",
+  "permissions":["ui.task_card.contribute","events.own_action","fields.own.write"],
+  "fields":[{"key":"reviewed","type":"boolean","default":false}],
+  "ui":[{"slot":"task_card","kind":"button","label":"Проверено","action":"review"}],
+  "subscriptions":[{"event":"ui.own_action","actionId":"review","effect":{"kind":"set_own_field","field":"reviewed","value":true}}]
+}

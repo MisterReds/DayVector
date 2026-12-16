@@ -1,11 +1,26 @@
 # DayVector
 
-DayVector is an offline-first Android planner written in Rust, with a self-hosted sync server and an extensible mod format.
+DayVector — личный планировщик с нативным Android-клиентом на Rust и локальным хранением задач. Сервер можно развернуть у себя для синхронизации нескольких устройств и подключения Hermes.
 
-**Status: in development.** This is the public project home. Source code and signed releases are not published here yet.
+**Статус:** снимок разработки. Готовый Android APK ещё не выпущен. Установка и проверки на эмуляторе не заменяют приёмку на физическом телефоне.
 
-- **Android:** tasks, subtasks, checklists, deadlines and time blocks.
-- **Server:** self-hosted sync with SQLite and backup/restore.
-- **Extensions:** a versioned mod format and scoped access for assistants.
+## Сборка
 
-The client and server will be versioned together here. No account or hosted service is required for the offline planner.
+- Rust закреплён в `planner/rust-toolchain.toml`. Проектные зависимости зафиксированы в lock-файлах; при первой сборке может понадобиться их загрузка.
+- **Android ARM64:** установите Android SDK Platform 35, Build Tools 35.0.0, NDK, JDK и Rust target `aarch64-linux-android`. На Linux x86-64 понадобятся также Python 3, OpenSSL и zip. Настройте `ANDROID_HOME`, `ANDROID_NDK_ROOT` и `JAVA_HOME`, затем из корня выполните:
+
+  ~~~sh
+  (cd planner && cargo fetch --locked --target aarch64-linux-android)
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+  bash planner/apps/android-native/build-candidate.sh preview ./dayvector-preview.apk
+  ~~~
+
+  Эта команда использует тестовый ключ и отдельный идентификатор приложения. Она не обновляет существующую продуктовую установку. Не используйте одноразовый тестовый ключ для долговременного обновления.
+- **Linux:** `(cd planner && cargo build --locked --release --manifest-path apps/server/Cargo.toml)`. Для локального запуска, резервных копий и закрытого HTTPS используйте [инструкцию сервера](planner/deploy/README.md).
+- [Android: проверки и выпуск](planner/apps/android-native/README.md) · [Перенос задач](planner/docs/LOCAL-PORTABILITY-V1.md) · [Hermes](planner/integrations/hermes/README.md) · [Первый мод](planner/docs/MOD-AUTHOR-QUICKSTART.md) · [Архитектура](planner/ARCHITECTURE.md).
+
+Текущий Android-клиент — `planner/apps/android-native`. Исторические Slint- и IME-эксперименты из исходного снимка исключены. В текущем APK нет Java/Kotlin, DEX и WebView.
+
+## Лицензия
+
+Собственный код и документация DayVector — [MIT](LICENSE). Это не перелицензирует сторонние компоненты. Для серверного пакета скрипт сборки формирует отдельную ведомость лицензий зависимостей Cargo. Перед распространением Android APK нужна отдельная проверка уведомлений для фактического состава бинарника.

@@ -1,0 +1,65 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView style="@style/PlannerTitle" android:text="@string/task" />
+            <TextView style="@style/PlannerSection" android:labelFor="@+id/task_title" android:text="@string/title_label" />
+            <EditText android:id="@id/task_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:inputType="textCapSentences" android:singleLine="true" />
+            <CheckBox android:id="@+id/task_done" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:minHeight="48dp" android:text="Выполнено" />
+            <TextView android:id="@+id/task_parent" style="@style/PlannerBody" android:visibility="gone" />
+            <TextView android:id="@+id/subtasks_heading" style="@style/PlannerSection" android:text="Подзадачи" android:visibility="gone" />
+            <LinearLayout android:id="@+id/subtask_rows" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" />
+            <ToggleButton android:id="@+id/add_subtask" style="@style/PlannerSecondaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+                android:layout_marginTop="8dp" android:textColor="@color/planner_accent"
+                android:textOff="＋ Добавить подзадачу" android:textOn="＋ Добавить подзадачу" android:textAllCaps="false" android:visibility="gone" />
+            <TextView android:id="@+id/received_plan_heading" style="@style/PlannerSection"
+                android:text="Получено с сервера" android:visibility="gone" />
+            <TextView android:id="@+id/received_plan_body" style="@style/PlannerBody"
+                android:visibility="gone" />
+            <ToggleButton android:id="@+id/child_keep" style="@style/PlannerSecondaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+                android:textOff="Оставить мою" android:textOn="Оставить мою" android:textAllCaps="false" android:visibility="gone" />
+            <ToggleButton android:id="@+id/child_take" style="@style/PlannerSecondaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+                android:textOff="Принять с сервера" android:textOn="Принять с сервера" android:textAllCaps="false" android:visibility="gone" />
+            <TextView style="@style/PlannerSection" android:labelFor="@+id/task_deadline" android:text="@string/deadline" />
+            <EditText android:id="@id/task_deadline" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:singleLine="true" android:inputType="text" android:hint="ГГГГ-ММ-ДД ЧЧ:ММ" />
+            <ToggleButton android:id="@+id/pick_deadline" style="@style/PlannerSecondaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+                android:textOff="Выбрать дедлайн" android:textOn="Выбрать дедлайн" android:textAllCaps="false" />
+            <TextView style="@style/PlannerSection" android:labelFor="@+id/block_start" android:text="@string/planned_block" />
+            <EditText android:id="@id/block_start" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:singleLine="true" android:inputType="text" android:hint="ГГГГ-ММ-ДД ЧЧ:ММ" />
+            <ToggleButton android:id="@+id/pick_block" style="@style/PlannerSecondaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+                android:textOff="Выбрать начало блока" android:textOn="Выбрать начало блока" android:textAllCaps="false" />
+            <EditText android:id="@+id/block_minutes" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:inputType="number" android:singleLine="true" android:hint="Длительность в минутах" />
+            <TextView style="@style/PlannerSection" android:text="@string/checklist" />
+            <LinearLayout android:id="@+id/check_rows" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" />
+            <EditText android:id="@+id/check_input" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:singleLine="true" android:inputType="textCapSentences" android:hint="Новый пункт" />
+            <ToggleButton android:id="@+id/check_add" style="@style/PlannerSecondaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+                android:textOff="Добавить пункт" android:textOn="Добавить пункт" android:textAllCaps="false" />
+            <TextView style="@style/PlannerSection" android:labelFor="@+id/task_note" android:text="@string/note_label" />
+            <EditText android:id="@id/task_note" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:inputType="textMultiLine|textCapSentences" />
+            <TextView android:id="@+id/task_saved_links" style="@style/PlannerBody"
+                android:autoLink="web" android:visibility="gone" />
+            <LinearLayout android:id="@+id/task_mods" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" />
+        </LinearLayout>
+    </ScrollView>
+    <TextView android:id="@+id/card_error" style="@style/PlannerBody" android:textColor="@color/planner_overdue" />
+    <ToggleButton android:id="@+id/leave_card" style="@style/PlannerSecondaryButton"
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+        android:textOff="Отмена" android:textOn="Отмена" android:textAllCaps="false" />
+    <ToggleButton style="@style/PlannerPrimaryButton" android:id="@+id/save_task" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:minHeight="48dp" android:textOff="@string/save_task" android:textOn="@string/save_task" android:textAllCaps="false" />
+</LinearLayout>

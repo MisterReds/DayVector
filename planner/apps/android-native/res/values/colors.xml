@@ -1,0 +1,8 @@
+<resources>
+    <color name="planner_launcher_background">#172554</color>
+    <color name="planner_surface">#F8FAFC</color>
+    <color name="planner_text">#0F172A</color>
+    <color name="planner_secondary_text">#475569</color>
+    <color name="planner_accent">#1D4ED8</color>
+    <color name="planner_overdue">#991B1B</color>
+</resources>

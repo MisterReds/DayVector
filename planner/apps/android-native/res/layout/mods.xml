@@ -1,0 +1,24 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
+    <TextView style="@style/PlannerTitle" android:text="Моды"/>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:fillViewport="true">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <TextView style="@style/PlannerBody"
+                android:text="В приложении «Файлы» открой «Поделиться» у пакета .dvmod и выбери DayVector. Установка работает без сети." />
+            <TextView android:id="@+id/mod_message" style="@style/PlannerBody" />
+            <LinearLayout android:id="@+id/mod_requests" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" />
+            <ToggleButton android:id="@+id/mod_install" style="@style/PlannerPrimaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+                android:textOn="Установить" android:textOff="Установить" android:textAllCaps="false"/>
+            <ToggleButton android:id="@+id/mod_cancel" style="@style/PlannerSecondaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+                android:textOn="Отмена" android:textOff="Отмена" android:textAllCaps="false"/>
+            <TextView style="@style/PlannerSection" android:text="Установленные" />
+            <LinearLayout android:id="@+id/mod_installed" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" />
+        </LinearLayout>
+    </ScrollView>
+    <include layout="@layout/navigation"/>
+</LinearLayout>

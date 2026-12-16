@@ -1,0 +1,6 @@
+/target/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.sqlite3*

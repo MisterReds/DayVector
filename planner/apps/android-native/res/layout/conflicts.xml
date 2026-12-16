@@ -1,0 +1,16 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
+    <TextView style="@style/PlannerTitle" android:text="Конфликты задач"/>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:fillViewport="true">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <TextView android:id="@+id/conflict_notice" style="@style/PlannerBody" android:accessibilityLiveRegion="polite"/>
+            <LinearLayout android:id="@+id/conflict_rows" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical"/>
+        </LinearLayout>
+    </ScrollView>
+    <ToggleButton android:id="@+id/conflict_back" style="@style/PlannerSecondaryButton"
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+        android:textOn="К синхронизации" android:textOff="К синхронизации" android:textAllCaps="false"/>
+    <include layout="@layout/navigation" />
+</LinearLayout>
