@@ -1,3 +1,5 @@
+#[path = "planning_ui.rs"]
+mod planning_ui;
 #[path = "editor_ui.rs"]
 mod editor_ui;
 use crate::startup::Start;
@@ -61,6 +63,9 @@ pub enum Page {
     #[default]
     Today,
     Day(i64),
+    Week(i64),
+    Categories,
+    Filtered(bool,String),
     Inbox,
     Archive,
     Search(String),
@@ -88,6 +93,7 @@ enum Action {
     Restore(String),
     Save,
     AddCheck,
+    AddBlock,
     Pick(picker::Field),
     CreateSubtask(String),
     InstallMod,
@@ -127,6 +133,11 @@ struct Card {
     deadline: GlobalRef,
     start: GlobalRef,
     minutes: GlobalRef,
+    project: GlobalRef,
+    tags: GlobalRef,
+    more: GlobalRef,
+    extra: Vec<planning_ui::Extra>,
+    original_blocks: Vec<planner_domain::TimeBlock>,
     check_rows: GlobalRef,
     check_input: GlobalRef,
     error: GlobalRef,
@@ -370,6 +381,9 @@ impl Ui {
         };
         let layout = match page {
             Page::Today | Page::Day(_) => "today",
+            Page::Week(_) => "week",
+            Page::Categories => "collection",
+            Page::Filtered(_,_) => "inbox",
             Page::Inbox | Page::Archive | Page::Search(_) | Page::Overdue => "inbox",
             Page::Card(_) | Page::NewSubtask(_) | Page::Copy(_) => "task",
             Page::Drafts | Page::Trash => "collection",
@@ -398,7 +412,7 @@ impl Ui {
                 }
             }
         } else {
-            if !matches!(page, Page::Drafts | Page::Trash | Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
+            if !matches!(page, Page::Week(_) | Page::Categories | Page::Drafts | Page::Trash | Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
                 next.bind(env, a, &root, "open_settings", Action::Navigate(Page::Settings))?;
                 next.bind(
                     env,
@@ -418,23 +432,28 @@ impl Ui {
                 "nav_overdue",
                 Action::Navigate(Page::Overdue),
             )?;
-            if !matches!(page, Page::Drafts | Page::Trash | Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
+            if !matches!(page, Page::Week(_) | Page::Categories | Page::Drafts | Page::Trash | Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
                 let active = match page {
                     Page::Today => "nav_today",
-                    Page::Inbox | Page::Archive | Page::Search(_) => "nav_inbox",
+                    Page::Filtered(_,_) | Page::Inbox | Page::Archive | Page::Search(_) => "nav_inbox",
                     Page::Day(_) => "nav_today",
                     _ => "nav_overdue",
                 };
                 let selected = view(env, a, &root, active)?;
                 set_bool(env, &selected, "setSelected", true)?;
-                if !matches!(page, Page::Day(_) | Page::Search(_) | Page::Archive) {
+                if !matches!(page, Page::Filtered(_,_) | Page::Day(_) | Page::Search(_) | Page::Archive) {
                     set_bool(env, &selected, "setEnabled", false)?;
                 }
             }
             if matches!(page, Page::Drafts | Page::Trash | Page::Mods | Page::Sync | Page::Transfer) {
                 next.bind(env, a, &root, "settings_back", Action::Navigate(Page::Settings))?;
             }
-            if matches!(page, Page::Drafts | Page::Trash) {
+            if let Page::Week(at)=page {
+                next.bind(env,a,&root,"open_settings",Action::Navigate(Page::Settings))?;
+                next.week(env,a,&root,store,at)?;
+            } else if page==Page::Categories {
+                next.categories(env,a,&root,store)?;
+            } else if matches!(page, Page::Drafts | Page::Trash) {
                 next.editor_lists(env,a,&root,store,page==Page::Trash)?;
             } else if page == Page::Settings {
                 for (id, target) in [
@@ -469,6 +488,7 @@ impl Ui {
                 let now = time::now();
                 let actual = time::day(now)?;
                 let today = if let Page::Day(at) = page { time::day(at)? } else { actual };
+                next.bind(env,a,&root,"open_week",Action::Navigate(Page::Week(today.start_utc())))?;
                 let date = view(env, a, &root, "today_date")?;
                 let title = view(env, a, &root, "day_title")?;
                 let heading = if today == actual { "Сегодня" }
@@ -529,6 +549,8 @@ impl Ui {
                     })?;
                 }
             } else {
+                next.bind(env,a,&root,"open_filters",Action::Navigate(Page::Categories))?;
+                let labels=store.labels()?;
                 let search = view(env, a, &root, "search_bar")?;
                 let switch = view(env, a, &root, "archive_switch")?;
                 let hidden = store.hidden_tasks()?;
@@ -541,7 +563,15 @@ impl Ui {
                         counts.1 += 1;
                     }
                 }
-                let items = if page == Page::Overdue {
+                let items = if let Page::Filtered(tag,ref name)=page {
+                    visible(env,&search,false)?;
+                    button_text(env,&switch,"Сбросить фильтр")?;
+                    next.bind(env,a,&root,"archive_switch",Action::Navigate(Page::Inbox))?;
+                    let key=name.to_lowercase();
+                    tasks.iter().rev().filter(|task|labels.get(&task.id).is_some_and(|l|
+                        if tag { l.tags.iter().any(|v|v.to_lowercase()==key) } else { l.project.to_lowercase()==key }
+                    )).cloned().collect()
+                } else if page == Page::Overdue {
                     visible(env, &search, false)?;
                     visible(env, &switch, false)?;
                     store.overdue(time::now())?.into_iter().filter(|t| !hidden.contains(&t.id)).collect::<Vec<_>>()
@@ -569,6 +599,11 @@ impl Ui {
                     set_text(env, &title, "Просрочено")?;
                     set_text(env, &empty, "Нет просроченных задач")?;
                 }
+                if let Page::Filtered(tag,ref name)=page {
+                    let caption=if tag { format!("#{name}") } else {name.clone()};
+                    set_text(env,&title,&caption)?;
+                    set_text(env,&empty,"Нет задач с таким фильтром.")?;
+                }
                 if page == Page::Archive {
                     set_text(env, &title, "Завершённые")?;
                     set_text(env, &empty, "Завершённых задач пока нет.")?;
@@ -593,6 +628,7 @@ impl Ui {
                             }
                         }
                         next.row(env, a, &column, &label, t.id.clone())?;
+                        if let Some(l)=labels.get(&t.id){ Self::badges(env,a,&column,l)?; }
                         let mut details = Vec::new();
                         if let Some(parent) = t.parent_id.as_ref().and_then(|id| tasks.iter().find(|p| &p.id == id)) {
                             details.push(format!("В задаче: {}", parent.title));
@@ -704,6 +740,7 @@ impl Ui {
         id: Option<String>,
         parent_id: Option<String>,
     ) -> Result<()> {
+        self.bind(env,a,root,"add_block",Action::AddBlock)?;
         self.bind(env, a, root, "save_task", Action::Save)?;
         self.bind(env, a, root, "discard_card", Action::Discard)?;
         if id.is_some() {
@@ -779,6 +816,11 @@ impl Ui {
             deadline: get(env, "task_deadline")?,
             start: get(env, "block_start")?,
             minutes: get(env, "block_minutes")?,
+            original_blocks: Vec::new(),
+            project: get(env,"project")?,
+            tags: get(env,"tags")?,
+            more: get(env,"more_blocks")?,
+            extra: Vec::new(),
             check_rows: get(env, "check_rows")?,
             check_input: get(env, "check_input")?,
             error: get(env, "card_error")?,
@@ -797,6 +839,17 @@ impl Ui {
         };
         if let Some(id) = id {
             let old = store.task_plan(&id)?;
+            if let Some(l)=store.labels()?.get(&id){
+                set_text(env,card.project.as_obj(),&l.project)?;
+                set_text(env,card.tags.as_obj(),&l.tags.join(", "))?;
+            }
+            let blocks=store.task_blocks(&id)?;
+            for block in blocks.iter().skip(1){
+                let start=time::format(block.span.start_utc())?;
+                let minutes=((block.span.end_utc()-block.span.start_utc())/60).to_string();
+                env.with_local_frame(32,|env|card.extra(env,a,&start,&minutes))?;
+            }
+            card.original_blocks=blocks;
             card.parent_id = old.task.parent_id.clone();
             if let Some(parent_id) = card.parent_id.as_ref() {
                 let parent = store.task_plan(parent_id)?;
@@ -884,6 +937,7 @@ impl Ui {
             return Ok(());
         }
         if let Some(card) = self.card.as_mut() {
+            if let Some(dialog)=card.extra_action(env,a)? {self.picker=Some(dialog); return Ok(());}
             card.checkpoint(env,store,false)?;
         }
         if let Some(grid) = self.grid.as_mut() {
@@ -992,11 +1046,24 @@ impl Ui {
                         }
                     }
                 }
+                Action::AddBlock => {
+                    let card=self.card.as_mut().ok_or("No task card")?;
+                    if card.extra.len()>=15 {
+                        set_text(env,card.error.as_obj(),"Доступно до 16 блоков.")?;
+                    } else {
+                        let base=if let Some(last)=card.extra.last() { &last.start } else { &card.start };
+                        let initial=time::parse(&text(env,base)?).ok().flatten().map(|t|->Result<String>{
+                            let next=time::day(t)?.end_utc();
+                            Ok(format!("{} {}",&time::format(next)?[..10],time::clock(t)?))
+                        }).transpose()?.unwrap_or_default();
+                        card.extra(env,a,&initial,if initial.is_empty(){""}else{"30"})?;
+                    }
+                }
                 Action::Save => {
                     let card = self.card.as_ref().ok_or("No task card")?;
                     match card
                         .read(env)
-                        .and_then(|draft| store.commit_editor(draft, card.base.as_ref(), Some(&card.slot)))
+                        .and_then(|draft| store.commit_planned(draft, card.base.as_ref(), Some(&card.slot),Some(card.planning(env)?)))
                     {
                         Ok(saved) => {
                             let force_inbox = card.id.is_none()
@@ -1130,6 +1197,15 @@ impl Card {
         for item in &self.items {
             values.push(item.title.clone());
             values.push(checked(env,&item.view)?.to_string());
+        }
+        values.push(text(env,&self.project)?);
+        values.push(text(env,&self.tags)?);
+        for extra in &self.extra {
+            env.with_local_frame(12,|env|->Result<()>{
+                values.push(text(env,&extra.start)?);
+                values.push(text(env,&extra.minutes)?);
+                Ok(())
+            })?;
         }
         Ok(values)
     }

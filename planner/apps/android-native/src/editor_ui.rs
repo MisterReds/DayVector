@@ -10,12 +10,21 @@ struct Snapshot {
     initial: Vec<String>,
     values: Vec<String>,
     ids: Vec<Option<String>>,
+    #[serde(default)]
+    planning: bool,
 }
 
 impl Snapshot {
     fn decode(data: &str) -> Result<Self> {
-        let item: Self = serde_json::from_str(data)?;
-        if item.values.len() != 7 + item.ids.len() * 2 || item.initial.len() < 7 {
+        let mut item: Self = serde_json::from_str(data)?;
+        if !item.planning {
+            item.initial.extend([String::new(), String::new()]);
+            item.values.extend([String::new(), String::new()]);
+        }
+        if item.values.len() < 9 + item.ids.len() * 2
+            || item.values.len() % 2 == 0
+            || item.initial.len() < 7
+        {
             return Err("Неполный черновик".into());
         }
         Ok(item)
@@ -61,6 +70,14 @@ impl Card {
         }
         env.call_method(self.check_rows.as_obj(), "removeAllViews", "()V", &[])?;
         self.items.clear();
+        let offset = 7 + draft.ids.len() * 2;
+        set_text(env, self.project.as_obj(), &v[offset])?;
+        set_text(env, self.tags.as_obj(), &v[offset + 1])?;
+        env.call_method(self.more.as_obj(), "removeAllViews", "()V", &[])?;
+        self.extra.clear();
+        for pair in v[offset + 2..].chunks_exact(2) {
+            env.with_local_frame(32, |env| self.extra(env, a, &pair[0], &pair[1]))?;
+        }
         for (id, pair) in draft.ids.into_iter().zip(v[7..].chunks_exact(2)) {
             env.with_local_frame(16, |env| {
                 self.add_check(
@@ -102,6 +119,7 @@ impl Card {
         let dirty = values != self.initial;
         let result = if dirty {
             let data = Snapshot {
+                planning: true,
                 initial: self.initial.clone(),
                 values: values.clone(),
                 ids: self.items.iter().map(|x| x.id.clone()).collect(),

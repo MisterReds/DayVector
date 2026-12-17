@@ -39,6 +39,16 @@
                 android:textOff="Выбрать начало блока" android:textOn="Выбрать начало блока" android:textAllCaps="false" />
             <EditText android:id="@+id/block_minutes" android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:inputType="number" android:singleLine="true" android:hint="Длительность в минутах" />
+            <LinearLayout android:id="@+id/more_blocks" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
+            <ToggleButton android:id="@+id/add_block" style="@style/PlannerSecondaryButton" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="48dp" android:textAllCaps="false"
+            android:textOff="＋ Ещё блок" android:textOn="＋ Ещё блок"/>
+            <TextView style="@style/PlannerSection" android:text="Проект и теги"/>
+            <EditText android:id="@+id/project" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:singleLine="true" android:inputType="text" android:minHeight="48dp" android:hint="Название проекта"/>
+            <EditText android:id="@+id/tags" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:singleLine="true" android:inputType="text" android:minHeight="48dp" android:hint="Теги через запятую"/>
+            <TextView style="@style/PlannerBody" android:text="Сохраняются на устройстве и в резервной копии."/>
             <TextView style="@style/PlannerSection" android:text="@string/checklist" />
             <LinearLayout android:id="@+id/check_rows" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:orientation="vertical" />

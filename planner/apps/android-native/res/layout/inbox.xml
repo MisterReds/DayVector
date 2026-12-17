@@ -3,6 +3,9 @@
         android:orientation="horizontal" android:gravity="center_vertical">
         <TextView android:id="@+id/list_title" style="@style/PlannerTitle" android:text="@string/inbox"
             android:layout_width="0dp" android:layout_weight="1" android:textSize="26sp"/>
+        <ToggleButton android:id="@+id/open_filters" style="@style/PlannerTabButton" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:minHeight="48dp" android:textAllCaps="false"
+            android:textOff="Фильтры" android:textOn="Фильтры"/>
         <ToggleButton android:id="@+id/open_settings" style="@style/PlannerSecondaryButton"
             android:layout_width="48dp" android:layout_height="48dp" android:layout_marginBottom="0dp"
             android:drawableStart="@drawable/gear" android:contentDescription="Настройки"

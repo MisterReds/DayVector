@@ -1,3 +1,5 @@
+mod planning;
+pub use planning::{Labels, PlanningEdit};
 mod editor;
 mod portable;
 pub use portable::{PortableCounts, PortableImport, PORTABLE_LIMIT};
@@ -43,7 +45,7 @@ impl Store {
         ];
         let Some(pending) = MIGRATIONS
             .get(version.min(5) as usize..)
-            .filter(|_| version <= 17)
+            .filter(|_| version <= 18)
         else {
             return Err(format!("Неподдерживаемая версия базы данных ({version}).").into());
         };
@@ -86,6 +88,12 @@ impl Store {
         }
         if version < 17 {
             tx.execute_batch(include_str!("migration_017_editor.sql"))?;
+        }
+        if version < 18 {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS task_labels(
+                task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+                project TEXT NOT NULL, tags TEXT NOT NULL) STRICT;
+                PRAGMA user_version=18;")?;
         }
         tx.commit()?;
         Ok(Self(db))
@@ -177,6 +185,13 @@ impl Store {
         expected: Option<&TaskPlan>,
         slot: Option<&str>,
     ) -> StoreResult<TaskPlan> {
+        self.commit_planned(draft,expected,slot,None)
+    }
+
+    pub fn commit_planned(
+        &mut self, draft: CardDraft, expected: Option<&TaskPlan>, slot: Option<&str>,
+        edit: Option<PlanningEdit<'_>>,
+    ) -> StoreResult<TaskPlan> {
         let tx = self.0.transaction()?;
         let is_new = draft.id.is_none();
         let id = draft.id.unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -214,6 +229,10 @@ impl Store {
             plan.task.parent_id != draft.parent_id
         }) {
             return Err("До поддержки синхронизации нельзя превращать задачу в подзадачу и обратно.".into());
+        }
+        let original = planning::blocks(&tx,&id)?;
+        if edit.as_ref().is_some_and(|e| e.expected != original) {
+            return Err("Расписание изменилось. Открой карточку заново.".into());
         }
         let task_args = params![
             id,
@@ -276,10 +295,11 @@ impl Store {
                 params![item.id.unwrap_or_else(|| Uuid::new_v4().to_string()), id, item.title.as_str(), item.done, i],
             )?;
         }
+        if let Some(changes)=edit { changes.apply(&tx,&id)?; }
         let saved = read_plan(&tx, &id)?;
         if sync::is_enabled(&tx)? {
             if saved.task.parent_id.is_none() {
-                sync::queue_changes(&tx, previous.as_ref(), &saved)?;
+                sync::queue_changes(&tx, previous.as_ref(), &saved, &original)?;
             } else if is_new {
                 // This is a local intent, not a frozen request. The negotiated
                 // dispatcher must read the then-current plan before freezing it.

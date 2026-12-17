@@ -99,6 +99,10 @@ struct Card {
     done: bool,
     #[serde(deserialize_with = "present_nullable")]
     deadline_utc: Option<i64>,
+    #[serde(default,skip_serializing_if="String::is_empty")]
+    project: String,
+    #[serde(default,skip_serializing_if="String::is_empty")]
+    tags: String,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -183,6 +187,7 @@ impl Data {
         }
         let mut parents = BTreeMap::new();
         for t in &self.tasks {
+            super::Labels::parse(&t.project,&t.tags)?;
             if !uuid(&t.id)
                 || !title(&t.title)
                 || t.body_md.contains('\0')
@@ -299,6 +304,7 @@ impl PortableImport {
                 return Err(BAD.into());
             }
             data.tasks.push(Card {
+                project:String::new(),tags:String::new(),
                 id: Uuid::new_v4().to_string(),
                 parent_id: None,
                 title: s.into(),
@@ -374,7 +380,7 @@ impl Store {
         let tx = self.0.unchecked_transaction()?;
         let mut remaining = PORTABLE_LIMIT;
         let data=Data{
-            tasks: rows(&tx,"SELECT id,parent_id,title,body_md,done,deadline_utc FROM tasks ORDER BY rowid",&mut remaining,|r|Ok(Card{id:r.get(0)?,parent_id:r.get(1)?,title:r.get(2)?,body_md:r.get(3)?,done:r.get(4)?,deadline_utc:r.get(5)?}))?,
+            tasks: rows(&tx,"SELECT id,parent_id,title,body_md,done,deadline_utc,coalesce(project,''),coalesce(tags,'') FROM tasks t LEFT JOIN task_labels l ON l.task_id=t.id ORDER BY t.rowid",&mut remaining,|r|Ok(Card{id:r.get(0)?,parent_id:r.get(1)?,title:r.get(2)?,body_md:r.get(3)?,done:r.get(4)?,deadline_utc:r.get(5)?,project:r.get(6)?,tags:r.get(7)?}))?,
             blocks: rows(&tx,"SELECT id,task_id,start_utc,end_utc FROM time_blocks ORDER BY rowid",&mut remaining,|r|Ok(Block{id:r.get(0)?,task_id:r.get(1)?,start_utc:r.get(2)?,end_utc:r.get(3)?}))?,
             checklist: rows(&tx,"SELECT id,task_id,title,done,position FROM checklist_items ORDER BY task_id,position",&mut remaining,|r|Ok(Check{id:r.get(0)?,task_id:r.get(1)?,title:r.get(2)?,done:r.get(3)?,position:r.get(4)?}))?,
             manifests: rows(&tx,"SELECT CAST(manifest AS TEXT) FROM local_mods WHERE id IN (SELECT mod_id FROM local_mod_values) ORDER BY id",&mut remaining,|r|r.get(0))?,
@@ -425,6 +431,7 @@ impl Store {
         for t in &data.tasks {
             tx.execute("INSERT INTO tasks(id,parent_id,title,body_md,done,deadline_utc) VALUES(?,?,?,?,?,?)",
                 params![t.id,t.parent_id,t.title,t.body_md,t.done,t.deadline_utc])?;
+            super::Labels::parse(&t.project,&t.tags)?.write(&tx,&t.id)?;
         }
         // A restored remote child is not proof of a locally-created child.
         // Never synthesize sync outbox entries, scopes, receipts or grants.

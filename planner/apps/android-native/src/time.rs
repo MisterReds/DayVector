@@ -119,3 +119,17 @@ pub fn day_label(at: i64) -> Result<String> {
         day
     ))
 }
+
+/// Local calendar days, including weeks spanning a DST transition.
+pub fn week(at: i64) -> Result<Vec<TimeSpan>> {
+    let mut current = day(at)?;
+    for _ in 0..(local(at)?.tm_wday + 6) % 7 {
+        current = day(current.start_utc() - 1)?;
+    }
+    let mut days = Vec::with_capacity(7);
+    for _ in 0..7 {
+        days.push(current);
+        current = day(current.end_utc())?;
+    }
+    Ok(days)
+}

@@ -1,0 +1,26 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:id="@+id/day_title" style="@style/PlannerTitle" android:text="@string/today"
+            android:layout_width="0dp" android:layout_weight="1" android:textSize="26sp"/>
+        <ToggleButton android:id="@+id/close_week" style="@style/PlannerTabButton" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:minHeight="48dp" android:textAllCaps="false"
+            android:textOff="День" android:textOn="День"/>
+        <ToggleButton android:id="@+id/open_settings" style="@style/PlannerSecondaryButton"
+            android:layout_width="48dp" android:layout_height="48dp" android:layout_marginBottom="0dp"
+            android:drawableStart="@drawable/gear" android:contentDescription="Настройки"
+            android:textOff="" android:textOn=""/>
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+<ToggleButton android:id="@+id/day_prev" style="@style/PlannerSecondaryButton"
+        android:layout_width="52dp" android:layout_height="wrap_content"  android:minWidth="48dp"
+        android:minHeight="48dp" android:textOn="‹" android:textOff="‹" android:textAllCaps="false" android:contentDescription="Предыдущая неделя" android:textSize="24sp"/><TextView android:id="@+id/today_date" style="@style/PlannerBody" android:layout_width="0dp"
+        android:layout_weight="1" android:gravity="center" android:textStyle="bold" /><ToggleButton android:id="@+id/day_next" style="@style/PlannerSecondaryButton"
+        android:layout_width="52dp" android:layout_height="wrap_content"  android:minWidth="48dp"
+        android:minHeight="48dp" android:textOn="›" android:textOff="›" android:textAllCaps="false" android:contentDescription="Следующая неделя" android:textSize="24sp"/>
+    </LinearLayout>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:id="@+id/week_rows" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
+    </ScrollView>
+    <include layout="@layout/navigation"/>
+</LinearLayout>

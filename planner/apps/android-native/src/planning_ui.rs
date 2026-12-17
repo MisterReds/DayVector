@@ -1,0 +1,341 @@
+use super::*;
+use planner_local_store::{Labels, PlanningEdit};
+use std::collections::{BTreeMap, HashMap};
+
+pub(super) struct Extra {
+    pub start: GlobalRef,
+    pub minutes: GlobalRef,
+    pick: GlobalRef,
+    clear: GlobalRef,
+}
+
+impl Card {
+    pub(super) fn extra(
+        &mut self,
+        env: &mut JNIEnv<'_>,
+        a: &JObject<'_>,
+        start: &str,
+        minutes: &str,
+    ) -> Result<()> {
+        let root = inflate(env, a, "extra_block")?;
+        let label = view(env, a, &root, "extra_label")?;
+        set_text(env, &label, &format!("Блок {}", self.extra.len() + 2))?;
+        let get = |env: &mut JNIEnv<'_>, id| named_ref(env, a, &root, id);
+        let row = Extra {
+            start: get(env, "extra_start")?,
+            minutes: get(env, "extra_minutes")?,
+            pick: get(env, "extra_pick")?,
+            clear: get(env, "extra_clear")?,
+        };
+        set_text(env, row.start.as_obj(), start)?;
+        set_text(env, row.minutes.as_obj(), minutes)?;
+        add(env, self.more.as_obj(), &root)?;
+        self.extra.push(row);
+        Ok(())
+    }
+    pub(super) fn extra_action(
+        &self,
+        env: &mut JNIEnv<'_>,
+        a: &JObject<'_>,
+    ) -> Result<Option<picker::Picker>> {
+        for b in &self.extra {
+            if checked(env, &b.pick)? {
+                set_bool(env, b.pick.as_obj(), "setChecked", false)?;
+                return Ok(Some(picker::Picker::show(
+                    env,
+                    a,
+                    picker::Field::BlockStart,
+                    b.start.clone(),
+                )?));
+            }
+            if checked(env, &b.clear)? {
+                set_bool(env, b.clear.as_obj(), "setChecked", false)?;
+                set_text(env, b.start.as_obj(), "")?;
+                set_text(env, b.minutes.as_obj(), "")?;
+            }
+        }
+        Ok(None)
+    }
+    pub(super) fn planning(&self, env: &mut JNIEnv<'_>) -> Result<PlanningEdit<'_>> {
+        let labels = Labels::parse(&text(env, &self.project)?, &text(env, &self.tags)?)?;
+        let mut additional = Vec::new();
+        for (index, row) in self.extra.iter().enumerate() {
+            let start = text(env, &row.start)?;
+            let minutes = text(env, &row.minutes)?;
+            if start.trim().is_empty() && minutes.trim().is_empty() {
+                additional.push(None);
+                continue;
+            }
+            let t = time::parse(&start)?
+                .ok_or_else(|| format!("Блок {} — укажи начало.", index + 2))?;
+            let n = minutes
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|v| (1..=1440).contains(v))
+                .ok_or_else(|| format!("Блок {} — укажи от 1 до 1440 минут.", index + 2))?;
+            additional.push(Some(TimeSpan::new(t, t + n * 60)?));
+        }
+        Ok(PlanningEdit {
+            expected: &self.original_blocks,
+            additional,
+            labels,
+        })
+    }
+}
+
+fn tag_color(name: &str) -> i32 {
+    let hash = name
+        .to_lowercase()
+        .bytes()
+        .fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize));
+    [
+        0xff1749ad_u32,
+        0xff8543a3,
+        0xffae3817,
+        0xff00725b,
+        0xffa4255a,
+        0xff066781,
+    ][hash % 6] as i32
+}
+impl Ui {
+    fn option(
+        &mut self,
+        env: &mut JNIEnv<'_>,
+        a: &JObject<'_>,
+        column: &JObject<'_>,
+        label: &str,
+        page: Page,
+        color: i32,
+    ) -> Result<()> {
+        let heading = matches!(page, Page::Today | Page::Day(_));
+        let v = inflate(env, a, if heading { "week_heading" } else { "task_row" })?;
+        if page == Page::Today {
+            set_bool(env, &v, "setSelected", true)?;
+        }
+        button_text(env, &v, label)?;
+        int(env, &v, "setTextColor", color)?;
+        add(env, column, &v)?;
+        self.clicks.push(Click {
+            button: env.new_global_ref(v)?,
+            action: Action::Navigate(page),
+        });
+        Ok(())
+    }
+    pub(super) fn week(
+        &mut self,
+        env: &mut JNIEnv<'_>,
+        a: &JObject<'_>,
+        root: &JObject<'_>,
+        store: &Store,
+        at: i64,
+    ) -> Result<()> {
+        let days = time::week(at)?;
+        let actual = time::day(time::now())?;
+        let from = days[0].start_utc();
+        let to = days[6].end_utc();
+        let title = view(env, a, root, "day_title")?;
+        set_text(env, &title, "Неделя")?;
+        let range = view(env, a, root, "today_date")?;
+        let left = time::local(from)?;
+        let right = time::local(to - 1)?;
+        set_text(
+            env,
+            &range,
+            &format!(
+                "{:02}.{:02} — {:02}.{:02}.{}",
+                left.tm_mday,
+                left.tm_mon + 1,
+                right.tm_mday,
+                right.tm_mon + 1,
+                right.tm_year + 1900
+            ),
+        )?;
+        for (key, p) in [
+            ("day_prev", Page::Week(from - 1)),
+            ("day_next", Page::Week(to)),
+            ("close_week", Page::Day(time::day(at)?.start_utc())),
+        ] {
+            self.bind(env, a, root, key, Action::Navigate(p))?;
+        }
+        let hidden = store.hidden_tasks()?;
+        let tasks: HashMap<_, _> = store
+            .tasks()?
+            .into_iter()
+            .filter(|t| !hidden.contains(&t.id))
+            .map(|t| (t.id.clone(), t))
+            .collect();
+        let blocks = store.blocks_between(TimeSpan::new(from, to)?)?;
+        let col = view(env, a, root, "week_rows")?;
+        for d in days {
+            let hits: Vec<_> = blocks
+                .iter()
+                .filter(|b| {
+                    b.span.start_utc() < d.end_utc()
+                        && b.span.end_utc() > d.start_utc()
+                        && tasks.contains_key(&b.task_id)
+                })
+                .collect();
+            let label = time::day_label(d.start_utc())?;
+            let short = label.replace(
+                &format!(" {}", time::local(d.start_utc())?.tm_year + 1900),
+                "",
+            );
+            let suffix = if hits.is_empty() {
+                "  ·  Свободно"
+            } else {
+                ""
+            };
+            let caption = format!(
+                "{}{short}{suffix}",
+                if actual == d {
+                    "Сегодня · "
+                } else {
+                    ""
+                }
+            );
+            self.option(
+                env,
+                a,
+                &col,
+                &caption,
+                if d == actual {
+                    Page::Today
+                } else {
+                    Page::Day(d.start_utc())
+                },
+                if d == actual {
+                    0xff1d4ed8u32 as i32
+                } else {
+                    0xff475569u32 as i32
+                },
+            )?;
+            for b in hits {
+                let t = &tasks[&b.task_id];
+                let start = time::clock(b.span.start_utc().max(d.start_utc()))?;
+                let end = if b.span.end_utc() >= d.end_utc() {
+                    "24:00".into()
+                } else {
+                    time::clock(b.span.end_utc())?
+                };
+                env.with_local_frame(24, |env| {
+                    self.row(
+                        env,
+                        a,
+                        &col,
+                        &format!(
+                            "{start}–{end}   {}{}",
+                            if t.done { "✓ " } else { "" },
+                            t.title
+                        ),
+                        t.id.clone(),
+                    )
+                })?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn categories(
+        &mut self,
+        env: &mut JNIEnv<'_>,
+        a: &JObject<'_>,
+        root: &JObject<'_>,
+        store: &Store,
+    ) -> Result<()> {
+        let col = view(env, a, root, "collection_items")?;
+        let title = view(env, a, root, "collection_title")?;
+        set_text(env, &title, "Фильтры")?;
+        let back = view(env, a, root, "settings_back")?;
+        button_text(env, &back, "‹  Входящие")?;
+        self.bind(env, a, root, "settings_back", Action::Navigate(Page::Inbox))?;
+        let info = view(env, a, root, "collection_info")?;
+        let mut options = BTreeMap::new();
+        let hidden = store.hidden_tasks()?;
+        for (id, l) in store.labels()? {
+            if hidden.contains(&id) {
+                continue;
+            }
+            if !l.project.is_empty() {
+                options.insert((false, l.project.to_lowercase()), l.project);
+            }
+            for t in l.tags {
+                options.insert((true, t.to_lowercase()), t);
+            }
+        }
+        set_text(
+            env,
+            &info,
+            if options.is_empty() {
+                "Укажи проект или теги в карточке задачи."
+            } else {
+                "Выбери проект или тег. В результатах видны и завершённые задачи."
+            },
+        )?;
+        for ((tag, _), name) in options {
+            let (caption, color) = if tag {
+                (format!("●  #{name}"), tag_color(&name))
+            } else {
+                (format!("Проект · {name}"), 0xff1d4ed8u32 as i32)
+            };
+            env.with_local_frame(16, |env| {
+                self.option(env, a, &col, &caption, Page::Filtered(tag, name), color)
+            })?;
+        }
+        Ok(())
+    }
+    pub(super) fn badges(
+        env: &mut JNIEnv<'_>,
+        a: &JObject<'_>,
+        col: &JObject<'_>,
+        l: &Labels,
+    ) -> Result<()> {
+        let mut line = String::new();
+        let mut ranges = Vec::new();
+        for (value, color) in std::iter::once((l.project.clone(), 0xff1d4ed8u32 as i32))
+            .chain(l.tags.iter().map(|t| (format!("●  #{t}"), tag_color(t))))
+        {
+            if value.is_empty() {
+                continue;
+            }
+            if !line.is_empty() {
+                line.push_str("    ");
+            }
+            // Android spans are indexed by UTF-16 code unit, including supplementary characters.
+            let begin = line.encode_utf16().count() as i32;
+            line.push_str(&value);
+            ranges.push((begin, line.encode_utf16().count() as i32, color));
+        }
+        let title = env.new_string(line)?;
+        let styled = env.new_object(
+            "android/text/SpannableString",
+            "(Ljava/lang/CharSequence;)V",
+            &[JValue::Object(&title)],
+        )?;
+        for (start, end, color) in ranges {
+            let style = env.new_object(
+                "android/text/style/ForegroundColorSpan",
+                "(I)V",
+                &[JValue::Int(color)],
+            )?;
+            env.call_method(
+                &styled,
+                "setSpan",
+                "(Ljava/lang/Object;III)V",
+                &[
+                    JValue::Object(&style),
+                    JValue::Int(start),
+                    JValue::Int(end),
+                    JValue::Int(33),
+                ],
+            )?;
+        }
+        let v = inflate(env, a, "task_badges")?;
+        env.call_method(
+            &v,
+            "setText",
+            "(Ljava/lang/CharSequence;)V",
+            &[JValue::Object(&styled)],
+        )?;
+        add(env, col, &v)
+    }
+}

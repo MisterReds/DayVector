@@ -54,6 +54,7 @@ pub(super) fn queue_changes(
     tx: &Transaction<'_>,
     before: Option<&TaskPlan>,
     after: &TaskPlan,
+    old_blocks: &[planner_domain::TimeBlock],
 ) -> StoreResult<()> {
     if after.task.parent_id.is_some() {
         return Err("Подзадача не поддерживается старым протоколом.".into());
@@ -95,8 +96,10 @@ pub(super) fn queue_changes(
             json!({"type":"set_task_deadline","task_id":id,"expected_version":expected,"deadline":deadline}),
         )?;
     }
-    if let Some(previous) = before.and_then(|b| b.block.as_ref()) {
-        if after.block.as_ref().is_none_or(|v| v.id != previous.id) {
+    let blocks = super::planning::blocks(tx,id)?;
+    if blocks.len() > 16 { return Err("Для обмена доступно до 16 блоков.".into()); }
+    for previous in old_blocks {
+        if !blocks.iter().any(|v| v.id == previous.id) {
             let expected = next(tx, "block", &previous.id, false)?;
             Replica::enqueue_in(
                 tx,
@@ -104,10 +107,8 @@ pub(super) fn queue_changes(
             )?;
         }
     }
-    if let Some(b) = after.block.as_ref() {
-        let old = before
-            .and_then(|p| p.block.as_ref())
-            .filter(|p| p.id == b.id);
+    for b in &blocks {
+        let old = old_blocks.iter().find(|p| p.id == b.id);
         if old.is_none_or(|p| p.span != b.span) {
             let expected = next(tx, "block", &b.id, old.is_none())?;
             Replica::enqueue_in(
@@ -182,7 +183,7 @@ impl Store {
                 Vec::new()
             };
             for task in read_tasks(&tx)?.into_iter().filter(|task| task.parent_id.is_none()) {
-                queue_changes(&tx, None, &read_plan(&tx, &task.id)?)?;
+                queue_changes(&tx, None, &read_plan(&tx, &task.id)?, &[])?;
             }
             for task_id in first_local_children {
                 tx.execute(

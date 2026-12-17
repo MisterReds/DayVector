@@ -28,6 +28,14 @@ fn neighboring_calendar_days() -> Result<()> {
         };
         for (date, next, hours) in cases {
             let d = time::day(epoch(&format!("{date} 09:00")))?;
+            let week = time::week(d.start_utc())?;
+            assert_eq!(week.len(), 7);
+            assert_eq!(time::local(week[0].start_utc())?.tm_wday, 1);
+            assert!(week.contains(&d));
+            assert_eq!(
+                week[6].end_utc() - week[0].start_utc(),
+                (144 + hours) * 3600
+            );
             assert_eq!(time::format(d.start_utc())?, format!("{date} 00:00"));
             assert_eq!(time::clock(d.end_utc())?, "00:00");
             assert_eq!(time::format(d.end_utc())?, format!("{next} 00:00"));
