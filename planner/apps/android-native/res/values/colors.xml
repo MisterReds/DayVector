@@ -1,4 +1,5 @@
 <resources>
+    <color name="brand_icon">#102845</color>
     <color name="planner_launcher_background">#172554</color>
     <color name="planner_surface">#F8FAFC</color>
     <color name="planner_text">#0F172A</color>

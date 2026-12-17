@@ -1,0 +1,26 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
+    <TextView style="@style/PlannerTitle" android:text="Настройки"/>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView style="@style/PlannerSection" android:text="При запуске"/>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:layout_marginTop="8dp" android:background="@drawable/planner_card_button" android:padding="4dp">
+                <ToggleButton android:id="@+id/start_today" style="@style/PlannerTabButton"
+                    android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="48dp"
+                    android:textSize="16sp" android:textAllCaps="false" android:textOn="@string/today" android:textOff="@string/today"/>
+                <ToggleButton android:id="@+id/start_inbox" style="@style/PlannerTabButton"
+                    android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="48dp"
+                    android:textSize="16sp" android:textAllCaps="false" android:textOn="@string/inbox" android:textOff="@string/inbox"/>
+            </LinearLayout>
+            <TextView android:id="@+id/settings_error" style="@style/PlannerBody" android:textColor="@color/planner_overdue" android:accessibilityLiveRegion="polite"/>
+            <TextView style="@style/PlannerSection" android:text="Данные"/>
+            <ToggleButton android:id="@+id/sync_settings" style="@style/SettingsRow" android:textOn="Синхронизация" android:textOff="Синхронизация"/>
+            <ToggleButton android:id="@+id/data_transfer" style="@style/SettingsRow" android:textOn="Перенос задач" android:textOff="Перенос задач"/>
+            <TextView style="@style/PlannerBody" android:text="Сохрани копию задач или восстанови их из файла без подключения к серверу."/>
+            <TextView style="@style/PlannerSection" android:text="Расширения"/>
+            <ToggleButton android:id="@+id/open_mods" style="@style/SettingsRow" android:textOn="Моды" android:textOff="Моды"/>
+            <TextView style="@style/PlannerBody" android:text="Установка, обновление и управление разрешениями модов."/>
+        </LinearLayout>
+    </ScrollView>
+    <include layout="@layout/navigation"/>
+</LinearLayout>

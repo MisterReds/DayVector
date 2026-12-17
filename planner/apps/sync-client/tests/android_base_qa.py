@@ -226,6 +226,7 @@ def finish(nodes):
 
 def sync_page():
     launch()
+    tap("open_settings")
     tap("sync_settings")
     return screen()
 

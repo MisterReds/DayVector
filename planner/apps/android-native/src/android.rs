@@ -139,7 +139,7 @@ impl State {
                     state.ui.import_start();
                     screens::Page::Mods
                 }
-                Ok(None) => screens::Page::Today,
+                Ok(None) => state.ui.start_page(),
                 Err(_) => {
                     if env.exception_check().unwrap_or(false) {
                         let _ = env.exception_clear();

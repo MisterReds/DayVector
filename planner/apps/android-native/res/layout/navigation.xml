@@ -7,7 +7,4 @@
         android:minHeight="48dp" android:textOff="@string/inbox" android:textOn="@string/inbox" android:textAllCaps="false" />
     <ToggleButton style="@style/PlannerTabButton" android:id="@+id/nav_overdue" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
         android:minHeight="48dp" android:textOff="@string/overdue" android:textOn="@string/overdue" android:textAllCaps="false" />
-    <ToggleButton style="@style/PlannerTabButton" android:id="@+id/nav_mods" android:layout_width="0dp"
-        android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="48dp"
-        android:textOff="Моды" android:textOn="Моды" android:textAllCaps="false"/>
 </LinearLayout>

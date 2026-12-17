@@ -1,11 +1,14 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
-<TextView android:id="@+id/day_title" style="@style/PlannerTitle" android:text="@string/today"
-        android:layout_width="0dp" android:layout_weight="1" android:textSize="25sp" /><ToggleButton android:id="@+id/sync_settings" style="@style/PlannerSecondaryButton"
-        android:layout_width="wrap_content" android:layout_height="wrap_content"  android:minWidth="48dp"
-        android:minHeight="48dp" android:textOn="Синхронизация" android:textOff="Синхронизация" android:textAllCaps="false" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:id="@+id/day_title" style="@style/PlannerTitle" android:text="@string/today"
+            android:layout_width="0dp" android:layout_weight="1" android:textSize="26sp"/>
+        <ToggleButton android:id="@+id/open_settings" style="@style/PlannerSecondaryButton"
+            android:layout_width="48dp" android:layout_height="48dp" android:layout_marginBottom="0dp"
+            android:drawableStart="@drawable/gear" android:contentDescription="Настройки"
+            android:textOff="" android:textOn=""/>
     </LinearLayout>
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
 <ToggleButton android:id="@+id/day_prev" style="@style/PlannerSecondaryButton"
         android:layout_width="52dp" android:layout_height="wrap_content"  android:minWidth="48dp"
         android:minHeight="48dp" android:textOn="‹" android:textOff="‹" android:textAllCaps="false" android:contentDescription="Предыдущий день" android:textSize="24sp"/><TextView android:id="@+id/today_date" style="@style/PlannerBody" android:layout_width="0dp"

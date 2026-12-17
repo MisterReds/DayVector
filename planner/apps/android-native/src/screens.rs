@@ -1,3 +1,4 @@
+use crate::startup::Start;
 #[path = "mod_ui.rs"]
 mod mod_ui;
 #[path = "portable_ui.rs"]
@@ -62,6 +63,7 @@ pub enum Page {
     Archive,
     Search(String),
     Overdue,
+    Settings,
     Mods,
     Transfer,
     Sync,
@@ -70,6 +72,7 @@ pub enum Page {
     NewSubtask(String),
 }
 enum Action {
+    SetStart(Start),
     Navigate(Page),
     Search(GlobalRef),
     ToggleGrid,
@@ -324,6 +327,13 @@ pub(super) fn button_text(env: &mut JNIEnv<'_>, button: &JObject<'_>, title: &st
 }
 
 impl Ui {
+    pub fn start_page(&self) -> Page {
+        match Start::load(&self.private_dir) {
+            Start::Today => Page::Today,
+            Start::Inbox => Page::Inbox,
+        }
+    }
+
     pub fn show(
         &mut self,
         env: &mut JNIEnv<'_>,
@@ -349,6 +359,7 @@ impl Ui {
             Page::Today | Page::Day(_) => "today",
             Page::Inbox | Page::Archive | Page::Search(_) | Page::Overdue => "inbox",
             Page::Card(_) | Page::NewSubtask(_) => "task",
+            Page::Settings => "settings",
             Page::Mods => "mods",
             Page::Transfer => "transfer",
             Page::Sync => "sync",
@@ -369,7 +380,8 @@ impl Ui {
                 set_text(env, card.minutes.as_obj(), "30")?;
             }
         } else {
-            if !matches!(page, Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
+            if !matches!(page, Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
+                next.bind(env, a, &root, "open_settings", Action::Navigate(Page::Settings))?;
                 next.bind(
                     env,
                     a,
@@ -378,7 +390,7 @@ impl Ui {
                     Action::Push(Page::Card(None)),
                 )?;
             }
-            next.bind(env, a, &root, "nav_mods", Action::Navigate(Page::Mods))?;
+
             next.bind(env, a, &root, "nav_today", Action::Navigate(Page::Today))?;
             next.bind(env, a, &root, "nav_inbox", Action::Navigate(Page::Inbox))?;
             next.bind(
@@ -388,12 +400,11 @@ impl Ui {
                 "nav_overdue",
                 Action::Navigate(Page::Overdue),
             )?;
-            if !matches!(page, Page::Transfer | Page::Sync | Page::Conflicts) {
+            if !matches!(page, Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
                 let active = match page {
                     Page::Today => "nav_today",
                     Page::Inbox | Page::Archive | Page::Search(_) => "nav_inbox",
                     Page::Day(_) => "nav_today",
-                    Page::Mods => "nav_mods",
                     _ => "nav_overdue",
                 };
                 let selected = view(env, a, &root, active)?;
@@ -402,7 +413,28 @@ impl Ui {
                     set_bool(env, &selected, "setEnabled", false)?;
                 }
             }
-            if page == Page::Sync {
+            if matches!(page, Page::Mods | Page::Sync | Page::Transfer) {
+                next.bind(env, a, &root, "settings_back", Action::Navigate(Page::Settings))?;
+            }
+            if page == Page::Settings {
+                for (id, target) in [
+                    ("sync_settings", Page::Sync),
+                    ("data_transfer", Page::Transfer),
+                    ("open_mods", Page::Mods),
+                ] {
+                    next.bind(env, a, &root, id, Action::Navigate(target))?;
+                }
+                let start = Start::load(&next.private_dir);
+                for (id, choice) in [("start_today", Start::Today), ("start_inbox", Start::Inbox)] {
+                    if choice == start {
+                        let selected = view(env, a, &root, id)?;
+                        set_bool(env, &selected, "setSelected", true)?;
+                        set_bool(env, &selected, "setEnabled", false)?;
+                    } else {
+                        next.bind(env, a, &root, id, Action::SetStart(choice))?;
+                    }
+                }
+            } else if page == Page::Sync {
                 next.bind(env, a, &root, "data_transfer", Action::Navigate(Page::Transfer))?;
                 next.build_sync(env, a, &root, store)?;
             } else if page == Page::Transfer {
@@ -412,7 +444,6 @@ impl Ui {
             } else if page == Page::Mods {
                 next.build_mods(env, a, &root, store)?;
             } else if matches!(page, Page::Today | Page::Day(_)) {
-                next.bind(env, a, &root, "sync_settings", Action::Navigate(Page::Sync))?;
                 let now = time::now();
                 let actual = time::day(now)?;
                 let today = if let Page::Day(at) = page { time::day(at)? } else { actual };
@@ -835,6 +866,16 @@ impl Ui {
                 }
             }
             match &b.action {
+                Action::SetStart(choice) => {
+                    if choice.save(&self.private_dir).is_ok() {
+                        self.show(env, a, store, Page::Settings)?;
+                    } else {
+                        let root = env.call_method(a, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+                        let decor = env.call_method(&root, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+                        let error = view(env, a, &decor, "settings_error")?;
+                        set_text(env, &error, "Не удалось сохранить выбор. Проверь свободное место.")?;
+                    }
+                }
                 Action::ToggleGrid => {
                     if let Some(grid) = self.grid.as_mut() {
                         let shown = grid.toggle(env)?;

@@ -7,3 +7,6 @@ mod timeline;
 mod navigation;
 #[cfg(any(target_os = "android", test))]
 mod filters;
+
+#[cfg(any(target_os = "android", test))]
+mod startup;
