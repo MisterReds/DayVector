@@ -1,0 +1,13 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
+    <ToggleButton android:id="@+id/settings_back" style="@style/PlannerTabButton"
+        android:layout_width="wrap_content" android:layout_height="wrap_content" android:minHeight="48dp"
+        android:textOff="‹  Настройки" android:textOn="‹  Настройки" android:textAllCaps="false"/>
+    <TextView android:id="@+id/collection_title" style="@style/PlannerTitle"/>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView android:id="@+id/collection_info" style="@style/PlannerBody" android:layout_marginVertical="12dp" android:accessibilityLiveRegion="polite"/>
+            <LinearLayout android:id="@+id/collection_items" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
+        </LinearLayout>
+    </ScrollView>
+    <include layout="@layout/navigation"/>
+</LinearLayout>

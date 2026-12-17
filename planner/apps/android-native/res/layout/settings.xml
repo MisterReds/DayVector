@@ -13,6 +13,9 @@
                     android:textSize="16sp" android:textAllCaps="false" android:textOn="@string/inbox" android:textOff="@string/inbox"/>
             </LinearLayout>
             <TextView android:id="@+id/settings_error" style="@style/PlannerBody" android:textColor="@color/planner_overdue" android:accessibilityLiveRegion="polite"/>
+            <TextView style="@style/PlannerSection" android:text="На устройстве"/>
+            <ToggleButton android:id="@+id/open_drafts" style="@style/SettingsRow" android:textOn="Черновики" android:textOff="Черновики"/>
+            <ToggleButton android:id="@+id/open_trash" style="@style/SettingsRow" android:textOn="Корзина" android:textOff="Корзина"/>
             <TextView style="@style/PlannerSection" android:text="Данные"/>
             <ToggleButton android:id="@+id/sync_settings" style="@style/SettingsRow" android:textOn="Синхронизация" android:textOff="Синхронизация"/>
             <ToggleButton android:id="@+id/data_transfer" style="@style/SettingsRow" android:textOn="Перенос задач" android:textOff="Перенос задач"/>

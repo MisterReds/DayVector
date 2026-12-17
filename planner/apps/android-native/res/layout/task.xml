@@ -54,12 +54,23 @@
                 android:autoLink="web" android:visibility="gone" />
             <LinearLayout android:id="@+id/task_mods" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:orientation="vertical" />
+            <ToggleButton android:id="@+id/trash_card" style="@style/PlannerSecondaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+                android:layout_marginTop="20dp" android:textColor="@color/planner_overdue" android:visibility="gone"
+                android:textOn="В корзину на устройстве" android:textOff="В корзину на устройстве" android:textAllCaps="false"/>
         </LinearLayout>
     </ScrollView>
+    <TextView android:id="@+id/draft_status" style="@style/PlannerBody" android:textSize="13sp" android:accessibilityLiveRegion="polite"/>
     <TextView android:id="@+id/card_error" style="@style/PlannerBody" android:textColor="@color/planner_overdue" />
-    <ToggleButton android:id="@+id/leave_card" style="@style/PlannerSecondaryButton"
-        android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
-        android:textOff="Отмена" android:textOn="Отмена" android:textAllCaps="false" />
-    <ToggleButton style="@style/PlannerPrimaryButton" android:id="@+id/save_task" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:minHeight="48dp" android:textOff="@string/save_task" android:textOn="@string/save_task" android:textAllCaps="false" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+        <ToggleButton android:id="@+id/leave_card" style="@style/PlannerTabButton"
+            android:layout_width="0dp" android:layout_weight="0.8" android:layout_height="wrap_content" android:minHeight="48dp"
+            android:textSize="14sp" android:paddingHorizontal="2dp" android:textOff="Назад" android:textOn="Назад" android:textAllCaps="false"/>
+        <ToggleButton android:id="@+id/discard_card" style="@style/PlannerTabButton"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp"
+            android:textSize="14sp" android:paddingHorizontal="2dp" android:textOff="Сбросить" android:textOn="Сбросить" android:textAllCaps="false"/>
+        <ToggleButton android:id="@+id/save_task" style="@style/PlannerPrimaryButton"
+            android:layout_width="0dp" android:layout_weight="1.35" android:layout_height="wrap_content" android:minHeight="48dp"
+            android:textSize="14sp" android:paddingHorizontal="2dp" android:textOff="Сохранить" android:textOn="Сохранить" android:textAllCaps="false"/>
+    </LinearLayout>
 </LinearLayout>

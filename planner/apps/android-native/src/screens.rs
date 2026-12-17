@@ -1,3 +1,5 @@
+#[path = "editor_ui.rs"]
+mod editor_ui;
 use crate::startup::Start;
 #[path = "mod_ui.rs"]
 mod mod_ui;
@@ -64,6 +66,9 @@ pub enum Page {
     Search(String),
     Overdue,
     Settings,
+    Trash,
+    Drafts,
+    Copy(String),
     Mods,
     Transfer,
     Sync,
@@ -78,6 +83,9 @@ enum Action {
     ToggleGrid,
     Push(Page),
     Back,
+    Discard,
+    Trash,
+    Restore(String),
     Save,
     AddCheck,
     Pick(picker::Field),
@@ -124,6 +132,11 @@ struct Card {
     error: GlobalRef,
     items: Vec<Check>,
     initial: Vec<String>,
+    slot: String,
+    status: GlobalRef,
+    last_values: Vec<String>,
+    checkpoint_at: std::time::Instant,
+    discard_confirm: Option<Vec<String>>,
 }
 #[derive(Default)]
 pub struct Ui {
@@ -358,7 +371,8 @@ impl Ui {
         let layout = match page {
             Page::Today | Page::Day(_) => "today",
             Page::Inbox | Page::Archive | Page::Search(_) | Page::Overdue => "inbox",
-            Page::Card(_) | Page::NewSubtask(_) => "task",
+            Page::Card(_) | Page::NewSubtask(_) | Page::Copy(_) => "task",
+            Page::Drafts | Page::Trash => "collection",
             Page::Settings => "settings",
             Page::Mods => "mods",
             Page::Transfer => "transfer",
@@ -366,8 +380,9 @@ impl Ui {
             Page::Conflicts => "conflicts",
         };
         let root = inflate(env, a, layout)?;
-        if matches!(page, Page::Card(_) | Page::NewSubtask(_)) {
+        if matches!(page, Page::Card(_) | Page::NewSubtask(_) | Page::Copy(_)) {
             let (card_id, parent_id) = match page {
+                Page::Copy(_) => (None,None),
                 Page::Card(id) => (id, None),
                 Page::NewSubtask(parent_id) => (None, Some(parent_id)),
                 _ => unreachable!(),
@@ -375,12 +390,15 @@ impl Ui {
             next.build_card(env, a, &root, store, card_id, parent_id)?;
             if let (Page::Day(at), Page::Card(None)) = (&self.page, &next.page) {
                 let card = next.card.as_mut().ok_or("No task card")?;
+                if card.last_values == card.initial {
                 let label = time::format(*at)?;
                 set_text(env, card.start.as_obj(), &format!("{} 09:00", &label[..10]))?;
                 set_text(env, card.minutes.as_obj(), "30")?;
+                card.last_values = card.inputs(env)?;
+                }
             }
         } else {
-            if !matches!(page, Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
+            if !matches!(page, Page::Drafts | Page::Trash | Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
                 next.bind(env, a, &root, "open_settings", Action::Navigate(Page::Settings))?;
                 next.bind(
                     env,
@@ -400,7 +418,7 @@ impl Ui {
                 "nav_overdue",
                 Action::Navigate(Page::Overdue),
             )?;
-            if !matches!(page, Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
+            if !matches!(page, Page::Drafts | Page::Trash | Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
                 let active = match page {
                     Page::Today => "nav_today",
                     Page::Inbox | Page::Archive | Page::Search(_) => "nav_inbox",
@@ -413,14 +431,18 @@ impl Ui {
                     set_bool(env, &selected, "setEnabled", false)?;
                 }
             }
-            if matches!(page, Page::Mods | Page::Sync | Page::Transfer) {
+            if matches!(page, Page::Drafts | Page::Trash | Page::Mods | Page::Sync | Page::Transfer) {
                 next.bind(env, a, &root, "settings_back", Action::Navigate(Page::Settings))?;
             }
-            if page == Page::Settings {
+            if matches!(page, Page::Drafts | Page::Trash) {
+                next.editor_lists(env,a,&root,store,page==Page::Trash)?;
+            } else if page == Page::Settings {
                 for (id, target) in [
                     ("sync_settings", Page::Sync),
                     ("data_transfer", Page::Transfer),
                     ("open_mods", Page::Mods),
+                    ("open_trash", Page::Trash),
+                    ("open_drafts", Page::Drafts),
                 ] {
                     next.bind(env, a, &root, id, Action::Navigate(target))?;
                 }
@@ -460,8 +482,9 @@ impl Ui {
                     let to = if day == actual {Page::Today} else {Page::Day(day.start_utc())};
                     next.bind(env, a, &root, key, Action::Navigate(to))?;
                 }
-                let tasks = store.tasks()?;
-                let blocks = store.blocks_between(today)?;
+                let hidden = store.hidden_tasks()?;
+                let tasks: Vec<_> = store.tasks()?.into_iter().filter(|t| !hidden.contains(&t.id)).collect();
+                let blocks: Vec<_> = store.blocks_between(today)?.into_iter().filter(|b| !hidden.contains(&b.task_id)).collect();
                 let all = view(env, a, &root, "today_all")?;
                 let accessible_heading = view(env, a, &root, "timeline_accessible_heading")?;
                 let empty = view(env, a, &root, "today_empty")?;
@@ -496,7 +519,7 @@ impl Ui {
                     next.bind(env, a, &root, "day_view", Action::ToggleGrid)?;
                     next.grid = Some(grid::Grid::new(env, a, &root, today, visuals)?);
                 }
-                let overdue = store.overdue(time::now())?;
+                let overdue = store.overdue(time::now())?.into_iter().filter(|t| !hidden.contains(&t.id)).collect::<Vec<_>>();
                 let column = view(env, a, &root, "overdue_tasks")?;
                 let empty = view(env, a, &root, "overdue_empty")?;
                 visible(env, &empty, overdue.is_empty())?;
@@ -508,7 +531,8 @@ impl Ui {
             } else {
                 let search = view(env, a, &root, "search_bar")?;
                 let switch = view(env, a, &root, "archive_switch")?;
-                let tasks = store.tasks()?;
+                let hidden = store.hidden_tasks()?;
+                let tasks: Vec<_> = store.tasks()?.into_iter().filter(|t| !hidden.contains(&t.id)).collect();
                 let mut progress = std::collections::HashMap::<&str, (usize, usize)>::new();
                 for t in &tasks {
                     if let Some(parent) = t.parent_id.as_deref() {
@@ -520,7 +544,7 @@ impl Ui {
                 let items = if page == Page::Overdue {
                     visible(env, &search, false)?;
                     visible(env, &switch, false)?;
-                    store.overdue(time::now())?
+                    store.overdue(time::now())?.into_iter().filter(|t| !hidden.contains(&t.id)).collect::<Vec<_>>()
                 } else {
                     let query = if let Page::Search(q) = &page { q.as_str() } else { "" };
                     let editor = named_ref(env, a, &root, "search_text")?;
@@ -681,6 +705,12 @@ impl Ui {
         parent_id: Option<String>,
     ) -> Result<()> {
         self.bind(env, a, root, "save_task", Action::Save)?;
+        self.bind(env, a, root, "discard_card", Action::Discard)?;
+        if id.is_some() {
+            let trash = view(env,a,root,"trash_card")?;
+            visible(env,&trash,true)?;
+            self.bind(env,a,root,"trash_card",Action::Trash)?;
+        }
         self.bind(
             env,
             a,
@@ -696,10 +726,11 @@ impl Ui {
             visible(env, &label, true)?;
         }
         if id.is_some() {
+            let hidden = store.hidden_tasks()?;
             let all = store.tasks()?;
             let children: Vec<_> = all
                 .iter()
-                .filter(|task| task.parent_id.as_deref() == id.as_deref())
+                .filter(|task| !hidden.contains(&task.id) && task.parent_id.as_deref() == id.as_deref())
                 .collect();
             let heading = view(env, a, root, "subtasks_heading")?;
             visible(env, &heading, true)?;
@@ -753,6 +784,16 @@ impl Ui {
             error: get(env, "card_error")?,
             items: Vec::new(),
             initial: Vec::new(),
+            slot: match &self.page {
+                Page::Copy(slot) => slot.clone(),
+                Page::Card(Some(id)) => format!("edit:{id}"),
+                Page::NewSubtask(id) => format!("child:{id}"),
+                _ => "new".into(),
+            },
+            last_values: Vec::new(),
+            status: get(env,"draft_status")?,
+            checkpoint_at: std::time::Instant::now(),
+            discard_confirm: None,
         };
         if let Some(id) = id {
             let old = store.task_plan(&id)?;
@@ -828,6 +869,7 @@ impl Ui {
             }
         }
         card.initial = card.inputs(env)?;
+        card.recover(env,a,store)?;
         self.card = Some(card);
         Ok(())
     }
@@ -840,6 +882,9 @@ impl Ui {
                 self.picker = None;
             }
             return Ok(());
+        }
+        if let Some(card) = self.card.as_mut() {
+            card.checkpoint(env,store,false)?;
         }
         if let Some(grid) = self.grid.as_mut() {
             if let Some(rows) = grid.rows(env, a)? {
@@ -899,7 +944,43 @@ impl Ui {
                 Action::Push(page) => {
                     self.push_page(env, a, store, page.clone())?;
                 }
-                Action::Back => self.pop_page(env, a, store)?,
+                Action::Back => {
+                    let card=self.card.as_mut().ok_or("No task card")?;
+                    if card.checkpoint(env,store,true)? {
+                        self.pop_page(env,a,store)?;
+                    }
+                }
+                Action::Discard => {
+                    let card=self.card.as_mut().ok_or("No task card")?;
+                    let inputs=card.inputs(env)?;
+                    if inputs==card.initial || card.discard_confirm.as_ref()==Some(&inputs) {
+                        match store.discard_draft(&card.slot) {
+                            Ok(()) => self.pop_page(env,a,store)?,
+                            Err(_) => set_text(env,card.error.as_obj(),"Не удалось сбросить черновик.")?,
+                        }
+                    } else if card.checkpoint(env,store,true)? {
+                        card.discard_confirm=Some(inputs);
+                        set_text(env,card.status.as_obj(),"Нажми «Сбросить» ещё раз, чтобы удалить правки.")?;
+                    }
+                }
+                Action::Trash => {
+                    let card=self.card.as_ref().ok_or("No task card")?;
+                    if card.inputs(env)? != card.initial {
+                        set_text(env,card.error.as_obj(),"Сначала сохрани или сбрось изменения.")?;
+                    } else if let Some(id)=&card.id {
+                        match store.trash_local(id) {
+                            Ok(()) => {
+                                self.show(env,a,store,Page::Trash)?;
+                                self.history=Default::default();
+                            }
+                            Err(_) => set_text(env,card.error.as_obj(),"Не удалось переместить задачу в корзину.")?,
+                        }
+                    }
+                }
+                Action::Restore(id) => {
+                    store.restore_local(id)?;
+                    self.show(env,a,store,Page::Trash)?;
+                }
                 Action::ChooseChild(review,choice,inputs) => {
                     let card=self.card.as_ref().ok_or("No task card")?;
                     if card.inputs(env)? != *inputs {
@@ -915,7 +996,7 @@ impl Ui {
                     let card = self.card.as_ref().ok_or("No task card")?;
                     match card
                         .read(env)
-                        .and_then(|draft| store.save_card_checked(draft, card.base.as_ref()))
+                        .and_then(|draft| store.commit_editor(draft, card.base.as_ref(), Some(&card.slot)))
                     {
                         Ok(saved) => {
                             let force_inbox = card.id.is_none()

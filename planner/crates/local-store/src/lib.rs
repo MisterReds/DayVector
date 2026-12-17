@@ -1,3 +1,4 @@
+mod editor;
 mod portable;
 pub use portable::{PortableCounts, PortableImport, PORTABLE_LIMIT};
 mod mods;
@@ -42,7 +43,7 @@ impl Store {
         ];
         let Some(pending) = MIGRATIONS
             .get(version.min(5) as usize..)
-            .filter(|_| version <= 16)
+            .filter(|_| version <= 17)
         else {
             return Err(format!("Неподдерживаемая версия базы данных ({version}).").into());
         };
@@ -82,6 +83,9 @@ impl Store {
         if version < 16 {
             tx.execute_batch(include_str!("migration_016_child_review.sql"))?;
             child_review::reconsider_old(&tx)?;
+        }
+        if version < 17 {
+            tx.execute_batch(include_str!("migration_017_editor.sql"))?;
         }
         tx.commit()?;
         Ok(Self(db))
@@ -162,6 +166,16 @@ impl Store {
         &mut self,
         draft: CardDraft,
         expected: Option<&TaskPlan>,
+    ) -> StoreResult<TaskPlan> {
+        self.commit_editor(draft, expected, None)
+    }
+
+    /// A failed card write keeps the partial input available for recovery.
+    pub fn commit_editor(
+        &mut self,
+        draft: CardDraft,
+        expected: Option<&TaskPlan>,
+        slot: Option<&str>,
     ) -> StoreResult<TaskPlan> {
         let tx = self.0.transaction()?;
         let is_new = draft.id.is_none();
@@ -281,6 +295,9 @@ impl Store {
                 "INSERT INTO local_subtask_before_sync (task_id) VALUES (?1)",
                 [&id],
             )?;
+        }
+        if let Some(slot) = slot {
+            tx.execute("DELETE FROM editor_drafts WHERE slot=?1", [slot])?;
         }
         tx.commit()?;
         Ok(saved)

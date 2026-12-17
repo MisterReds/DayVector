@@ -213,8 +213,14 @@ unsafe extern "C" fn resume(activity: *mut ANativeActivity) {
     }
 }
 unsafe extern "C" fn pause(activity: *mut ANativeActivity) {
-    if let Some(s) = unsafe { (*activity).instance.cast::<State>().as_ref() } {
+    if let Some(s) = unsafe { (*activity).instance.cast::<State>().as_mut() } {
         s.arm(false);
+        if let Ok(mut env) = unsafe { JNIEnv::from_raw((*activity).env) } {
+            if env.with_local_frame(32, |env| s.ui.checkpoint(env,&s.store)).is_err() {
+                let _ = env.exception_clear();
+                log_error();
+            }
+        }
     }
 }
 unsafe extern "C" fn destroy(activity: *mut ANativeActivity) {
