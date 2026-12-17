@@ -3,6 +3,7 @@ use planner_local_store::{Labels, PlanningEdit};
 use std::collections::{BTreeMap, HashMap};
 
 pub(super) struct Extra {
+    pub separate: bool,
     pub start: GlobalRef,
     pub minutes: GlobalRef,
     pick: GlobalRef,
@@ -36,8 +37,11 @@ impl Card {
             occupied.push(at);
         }
         let rows = time::repeats(first, cadence, n, &occupied)?;
+        let separate = checked(env, &self.split_repeats)?;
         for start in rows {
-            env.with_local_frame(32, |env| self.extra(env, a, &start, &duration.to_string()))?;
+            env.with_local_frame(32, |env| {
+                self.extra(env, a, &start, &duration.to_string(), separate)
+            })?;
         }
         Ok(())
     }
@@ -48,12 +52,25 @@ impl Card {
         a: &JObject<'_>,
         start: &str,
         minutes: &str,
+        separate: bool,
     ) -> Result<()> {
         let root = inflate(env, a, "extra_block")?;
         let label = view(env, a, &root, "extra_label")?;
-        set_text(env, &label, &format!("Блок {}", self.extra.len() + 2))?;
+        let caption = if separate {
+            format!(
+                "Отдельная задача · повтор {}",
+                1 + self.extra.iter().filter(|r| r.separate).count()
+            )
+        } else {
+            format!(
+                "Блок {}",
+                2 + self.extra.iter().filter(|r| !r.separate).count()
+            )
+        };
+        set_text(env, &label, &caption)?;
         let get = |env: &mut JNIEnv<'_>, id| named_ref(env, a, &root, id);
         let row = Extra {
+            separate,
             start: get(env, "extra_start")?,
             minutes: get(env, "extra_minutes")?,
             pick: get(env, "extra_pick")?,

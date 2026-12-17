@@ -18,6 +18,10 @@
                 android:gravity="center" android:maxLength="2" android:selectAllOnFocus="true"
                 android:textColor="@color/planner_text" />
         </LinearLayout>
+        <CheckBox android:id="@+id/split_repeats"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:minHeight="48dp" android:text="Отдельные задачи" android:checked="true"
+            android:buttonTint="#047467" android:textColor="@color/planner_text" />
         <LinearLayout android:orientation="horizontal"
             android:layout_width="match_parent" android:layout_height="wrap_content">
             <ToggleButton style="@style/DawnButton" android:id="@+id/repeat_daily"
@@ -32,6 +36,6 @@
         </LinearLayout>
         <TextView style="@style/PlannerBody" android:layout_width="match_parent"
             android:layout_height="wrap_content" android:textSize="13sp" android:padding="6dp"
-            android:text="Добавятся интервалы одной задачи. Отметка выполнения общая." />
+            android:text="Сними галочку для общей отметки выполнения. Срок останется у исходной задачи." />
     </LinearLayout>
 </LinearLayout>

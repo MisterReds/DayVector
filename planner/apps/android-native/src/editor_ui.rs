@@ -12,6 +12,8 @@ struct Snapshot {
     ids: Vec<Option<String>>,
     #[serde(default)]
     planning: bool,
+    #[serde(default)]
+    separate: Vec<bool>,
 }
 
 impl Snapshot {
@@ -75,8 +77,9 @@ impl Card {
         set_text(env, self.tags.as_obj(), &v[offset + 1])?;
         env.call_method(self.more.as_obj(), "removeAllViews", "()V", &[])?;
         self.extra.clear();
-        for pair in v[offset + 2..].chunks_exact(2) {
-            env.with_local_frame(32, |env| self.extra(env, a, &pair[0], &pair[1]))?;
+        for (index, pair) in v[offset + 2..].chunks_exact(2).enumerate() {
+            let separate = draft.separate.get(index).copied().unwrap_or(false);
+            env.with_local_frame(32, |env| self.extra(env, a, &pair[0], &pair[1], separate))?;
         }
         for (id, pair) in draft.ids.into_iter().zip(v[7..].chunks_exact(2)) {
             env.with_local_frame(16, |env| {
@@ -120,6 +123,7 @@ impl Card {
         let result = if dirty {
             let data = Snapshot {
                 planning: true,
+                separate: self.extra.iter().map(|row| row.separate).collect(),
                 initial: self.initial.clone(),
                 values: values.clone(),
                 ids: self.items.iter().map(|x| x.id.clone()).collect(),

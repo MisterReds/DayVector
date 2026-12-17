@@ -145,6 +145,7 @@ struct Card {
     project: GlobalRef,
     tags: GlobalRef,
     more: GlobalRef,
+    split_repeats: GlobalRef,
     extra: Vec<planning_ui::Extra>,
     original_blocks: Vec<planner_domain::TimeBlock>,
     check_rows: GlobalRef,
@@ -647,6 +648,7 @@ impl Ui {
                     set_text(env, &empty, "Совпадений нет. Попробуй другое слово.")?;
                 }
                 visible(env, &empty, items.is_empty())?;
+                let schedule = store.schedule_summary()?;
                 for t in items {
                     env.with_local_frame(24, |env| {
                         if page == Page::Overdue {
@@ -657,7 +659,16 @@ impl Ui {
                                 add(env, &column, &stamp)?;
                             }
                         }
-                        next.agenda(env,a,&column,&t,None,"",time::now())?;
+                        let mut stamp = String::new();
+                        if let Some(&(start, count)) = schedule.get(&t.id) {
+                            let date = time::local(start)?;
+                            stamp = format!("{:02}.{:02}.{}  ·  {}", date.tm_mday,
+                                date.tm_mon + 1, date.tm_year + 1900, time::clock(start)?);
+                            if count > 1 {
+                                stamp.push_str(&format!("  ·  ещё {}", count - 1));
+                            }
+                        }
+                        next.agenda(env,a,&column,&t,None,&stamp,time::now())?;
                         if let Some(l)=labels.get(&t.id){ Self::badges(env,a,&column,l)?; }
                         let mut details = Vec::new();
                         if let Some(parent) = t.parent_id.as_ref().and_then(|id| tasks.iter().find(|p| &p.id == id)) {
@@ -861,6 +872,7 @@ impl Ui {
             project: get(env,"project")?,
             tags: get(env,"tags")?,
             more: get(env,"more_blocks")?,
+            split_repeats: get(env, "split_repeats")?,
             extra: Vec::new(),
             check_rows: get(env, "check_rows")?,
             check_input: get(env, "check_input")?,
@@ -888,7 +900,7 @@ impl Ui {
             for block in blocks.iter().skip(1){
                 let start=time::format(block.span.start_utc())?;
                 let minutes=((block.span.end_utc()-block.span.start_utc())/60).to_string();
-                env.with_local_frame(32,|env|card.extra(env,a,&start,&minutes))?;
+                env.with_local_frame(32,|env|card.extra(env,a,&start,&minutes,false))?;
             }
             card.original_blocks=blocks;
             card.parent_id = old.task.parent_id.clone();
@@ -1142,14 +1154,17 @@ impl Ui {
                             let next=time::day(t)?.end_utc();
                             Ok(format!("{} {}",&time::format(next)?[..10],time::clock(t)?))
                         }).transpose()?.unwrap_or_default();
-                        card.extra(env,a,&initial,if initial.is_empty(){""}else{"30"})?;
+                        card.extra(env,a,&initial,if initial.is_empty(){""}else{"30"},false)?;
                     }
                 }
                 Action::Save => {
                     let card = self.card.as_ref().ok_or("No task card")?;
                     match card
                         .read(env)
-                        .and_then(|draft| store.commit_planned(draft, card.base.as_ref(), Some(&card.slot),Some(card.planning(env)?)))
+                        .and_then(|draft| store.commit_series(
+                            draft, card.base.as_ref(), Some(&card.slot), card.planning(env)?,
+                            &card.extra.iter().map(|row| row.separate).collect::<Vec<_>>(),
+                        ))
                     {
                         Ok(saved) => {
                             let force_inbox = card.id.is_none()

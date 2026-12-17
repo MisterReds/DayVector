@@ -88,3 +88,75 @@ fn plan_move_export_and_sync() {
     assert_eq!(db.task_blocks(id).unwrap(), after[1..]);
     assert_eq!(db.queued_sync_operations().unwrap(), 6);
 }
+
+#[test]
+fn series_survives_retry_restart_completion_and_export() {
+    use planner_domain::ChecklistDraft;
+    let path = std::env::temp_dir().join(format!("series-{}.sqlite", uuid::Uuid::new_v4()));
+    let mut db = Store::open(&path).unwrap();
+    db.enable_sync().unwrap();
+    db.put_draft("new", "{}").unwrap();
+    let db2 = rusqlite::Connection::open(&path).unwrap();
+    db2.execute_batch("CREATE TRIGGER stop_second BEFORE INSERT ON tasks WHEN (SELECT count(*) FROM tasks)=1 BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+    let at = 1797000000;
+    let block = |n| Some(TimeSpan::new(at + n * 86400i64, at + n * 86400i64 + 3600).unwrap());
+    let save = |db: &mut Store| {
+        let mut draft = card(None, at);
+        draft.body_md = "Заметка".into();
+        draft.checklist.push(ChecklistDraft {
+            id: None,
+            title: Title::parse("Проверить").unwrap(),
+            done: true,
+        });
+        db.commit_series(
+            draft,
+            None,
+            Some("new"),
+            PlanningEdit {
+                expected: &[],
+                additional: vec![block(1), None, block(3), block(4)],
+                labels: Labels::parse("Спорт", "зал").unwrap(),
+            },
+            &[false, true, true, true],
+        )
+    };
+    assert!(save(&mut db).is_err());
+    assert!(db.tasks().unwrap().is_empty());
+    assert_eq!(db.queued_sync_operations().unwrap(), 0);
+    assert_eq!(db.draft("new").unwrap().as_deref(), Some("{}"));
+    db2.execute_batch("DROP TRIGGER stop_second").unwrap();
+    drop(db2);
+    let original = save(&mut db).unwrap();
+    assert!(db.draft("new").unwrap().is_none());
+    assert_eq!(db.task_blocks(&original.task.id).unwrap().len(), 2);
+    assert!(db.queued_sync_operations().unwrap() >= 3);
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    let tasks = db.tasks().unwrap();
+    assert_eq!(tasks.len(), 3);
+    let summary = db.schedule_summary().unwrap();
+    let mut copies = tasks.iter().filter(|t| t.id != original.task.id);
+    let first = &copies.next().unwrap().id;
+    let other = &copies.next().unwrap().id;
+    for id in [first, other] {
+        let plan = db.task_plan(id).unwrap();
+        assert_eq!(plan.task.body_md, "Заметка");
+        assert_eq!(plan.deadline_utc, None);
+        assert_ne!(plan.checklist[0].id, original.checklist[0].id);
+        assert!(!plan.checklist[0].done);
+        assert_eq!(db.labels().unwrap()[id].project, "Спорт");
+        assert_eq!(summary[id].1, 1);
+    }
+    db.set_completed(first, true).unwrap();
+    let raw = db.export_portable().unwrap();
+    let mut clean = Store::open(Path::new(":memory:")).unwrap();
+    clean
+        .import_portable(&PortableImport::preview(&raw).unwrap())
+        .unwrap();
+    assert_eq!(summary, clean.schedule_summary().unwrap());
+    assert!(clean.task_plan(first).unwrap().task.done);
+    assert!(!clean.task_plan(other).unwrap().task.done);
+    assert!(!clean.task_plan(&original.task.id).unwrap().task.done);
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+}

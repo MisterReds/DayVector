@@ -193,6 +193,15 @@ impl Store {
         edit: Option<PlanningEdit<'_>>,
     ) -> StoreResult<TaskPlan> {
         let tx = self.0.transaction()?;
+        let saved = Self::write_card(&tx, draft, expected, slot, edit)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    fn write_card(
+        tx: &rusqlite::Transaction<'_>, draft: CardDraft, expected: Option<&TaskPlan>,
+        slot: Option<&str>, edit: Option<PlanningEdit<'_>>,
+    ) -> StoreResult<TaskPlan> {
         let is_new = draft.id.is_none();
         let id = draft.id.unwrap_or_else(|| Uuid::new_v4().to_string());
         if let Some(parent_id) = draft.parent_id.as_deref() {
@@ -215,7 +224,7 @@ impl Store {
         let previous = if is_new {
             None
         } else {
-            Some(read_plan(&tx, &id)?)
+            Some(read_plan(tx, &id)?)
         };
         if let Some(expected) = expected {
             if previous.as_ref() != Some(expected) {
@@ -230,7 +239,7 @@ impl Store {
         }) {
             return Err("До поддержки синхронизации нельзя превращать задачу в подзадачу и обратно.".into());
         }
-        let original = planning::blocks(&tx,&id)?;
+        let original = planning::blocks(tx,&id)?;
         if edit.as_ref().is_some_and(|e| e.expected != original) {
             return Err("Расписание изменилось. Открой карточку заново.".into());
         }
@@ -255,7 +264,7 @@ impl Store {
             return Err("Задача не найдена.".into());
         }
 
-        let old = read_plan(&tx, &id)?;
+        let old = read_plan(tx, &id)?;
         match (old.block, draft.block) {
             (Some(previous), Some(span)) => {
                 tx.execute(
@@ -295,11 +304,11 @@ impl Store {
                 params![item.id.unwrap_or_else(|| Uuid::new_v4().to_string()), id, item.title.as_str(), item.done, i],
             )?;
         }
-        if let Some(changes)=edit { changes.apply(&tx,&id)?; }
-        let saved = read_plan(&tx, &id)?;
-        if sync::is_enabled(&tx)? {
+        if let Some(changes)=edit { changes.apply(tx,&id)?; }
+        let saved = read_plan(tx, &id)?;
+        if sync::is_enabled(tx)? {
             if saved.task.parent_id.is_none() {
-                sync::queue_changes(&tx, previous.as_ref(), &saved, &original)?;
+                sync::queue_changes(tx, previous.as_ref(), &saved, &original)?;
             } else if is_new {
                 // This is a local intent, not a frozen request. The negotiated
                 // dispatcher must read the then-current plan before freezing it.
@@ -308,7 +317,7 @@ impl Store {
                     params![Uuid::new_v4().to_string(), id],
                 )?;
             } else {
-                subtask_update::enqueue(&tx, &saved)?;
+                subtask_update::enqueue(tx, &saved)?;
             }
         } else if is_new && saved.task.parent_id.is_some() {
             tx.execute(
@@ -319,7 +328,6 @@ impl Store {
         if let Some(slot) = slot {
             tx.execute("DELETE FROM editor_drafts WHERE slot=?1", [slot])?;
         }
-        tx.commit()?;
         Ok(saved)
     }
 

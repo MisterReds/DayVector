@@ -131,3 +131,98 @@ impl PlanningEdit<'_> {
         Ok(())
     }
 }
+
+impl Store {
+    /// Independent occurrences use the normal card path, including the sync queue.
+    /// Each flag corresponds to an extra form row, including cleared ones.
+    pub fn commit_series(
+        &mut self,
+        draft: planner_domain::CardDraft,
+        expected: Option<&planner_domain::TaskPlan>,
+        slot: Option<&str>,
+        mut edit: PlanningEdit<'_>,
+        separate: &[bool],
+    ) -> StoreResult<planner_domain::TaskPlan> {
+        use planner_domain::{CardDraft, ChecklistDraft, Title};
+        if separate.len() != edit.additional.len() || separate.len() > 15 {
+            return Err("Проверь число повторов.".into());
+        }
+        let mut copies = Vec::new();
+        for (i, flag) in separate.iter().enumerate() {
+            if !flag {
+                continue;
+            }
+            if i + 1 < edit.expected.len() {
+                return Err("Сохранённый блок нельзя превратить в повтор.".into());
+            }
+            if let Some(span) = edit.additional[i].take() {
+                copies.push(span);
+            }
+        }
+        if copies.is_empty() {
+            return self.commit_planned(draft, expected, slot, Some(edit));
+        }
+        let mut starts = std::collections::HashSet::new();
+        starts.insert(
+            draft
+                .block
+                .ok_or("Для повторов нужен первый блок.")?
+                .start_utc(),
+        );
+        starts.extend(edit.additional.iter().flatten().map(|s| s.start_utc()));
+        if copies.iter().any(|s| !starts.insert(s.start_utc())) {
+            return Err(
+                "Совпадает время начала повторов. Измени время или убери лишний повтор.".into(),
+            );
+        }
+        let labels = edit.labels.clone();
+        let tx = self.0.transaction()?;
+        let saved = Self::write_card(&tx, draft, expected, slot, Some(edit))?;
+        for span in copies {
+            let copy = CardDraft {
+                id: None,
+                title: Title::parse(&saved.task.title)?,
+                body_md: saved.task.body_md.clone(),
+                parent_id: saved.task.parent_id.clone(),
+                done: false,
+                deadline_utc: None,
+                block: Some(span),
+                checklist: saved
+                    .checklist
+                    .iter()
+                    .map(|item| {
+                        Ok(ChecklistDraft {
+                            id: None,
+                            title: Title::parse(&item.title)?,
+                            done: false,
+                        })
+                    })
+                    .collect::<StoreResult<Vec<_>>>()?,
+            };
+            Self::write_card(
+                &tx,
+                copy,
+                None,
+                None,
+                Some(PlanningEdit {
+                    expected: &[],
+                    additional: vec![],
+                    labels: labels.clone(),
+                }),
+            )?;
+        }
+        tx.commit()?;
+        Ok(saved)
+    }
+}
+
+impl Store {
+    /// One lookup for the entire list, including identical titles in a series.
+    pub fn schedule_summary(&self) -> StoreResult<HashMap<String, (i64, usize)>> {
+        let mut query = self
+            .0
+            .prepare("SELECT task_id,MIN(start_utc),COUNT(*) FROM time_blocks GROUP BY task_id")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+}
