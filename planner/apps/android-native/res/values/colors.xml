@@ -1,9 +1,9 @@
 <resources>
     <color name="brand_icon">#102845</color>
-    <color name="planner_launcher_background">#172554</color>
-    <color name="planner_surface">#F8FAFC</color>
-    <color name="planner_text">#0F172A</color>
-    <color name="planner_secondary_text">#475569</color>
-    <color name="planner_accent">#1D4ED8</color>
-    <color name="planner_overdue">#991B1B</color>
+    <color name="planner_launcher_background">#102940</color>
+    <color name="planner_surface">#FCFBF8</color>
+    <color name="planner_text">#112B42</color>
+    <color name="planner_secondary_text">#536878</color>
+    <color name="planner_accent">#185E7A</color>
+    <color name="planner_overdue">#AB3C27</color>
 </resources>

@@ -1,15 +1,59 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-    <TextView style="@style/PlannerSection" android:id="@+id/extra_label"/>
-    <EditText android:id="@+id/extra_start" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:singleLine="true" android:inputType="text" android:minHeight="48dp" android:hint="ГГГГ-ММ-ДД ЧЧ:ММ"/>
-    <EditText android:id="@+id/extra_minutes" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:singleLine="true" android:inputType="number" android:minHeight="48dp" android:hint="Длительность в минутах"/>
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
-        <ToggleButton android:id="@+id/extra_pick" style="@style/PlannerSecondaryButton" android:layout_width="wrap_content"
-            android:layout_height="wrap_content" android:minHeight="48dp" android:textAllCaps="false"
-            android:textOff="Выбрать начало" android:textOn="Выбрать начало"/>
-        <ToggleButton android:id="@+id/extra_clear" style="@style/PlannerTabButton" android:layout_width="wrap_content"
-            android:layout_height="wrap_content" android:minHeight="48dp" android:textAllCaps="false"
-            android:textOff="Очистить" android:textOn="Очистить"/>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+    <TextView
+        android:id="@+id/extra_label" style="@style/PlannerBody"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text=""
+        android:textSize="12sp"
+        android:paddingTop="4dp" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:background="@drawable/mist"
+        android:layout_marginVertical="3dp">
+        <ToggleButton
+            android:id="@+id/extra_pick" style="@style/DawnButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:textOn=""
+            android:textOff=""
+            android:drawableStart="@drawable/ico_week"
+            android:paddingHorizontal="13dp"
+            android:contentDescription="Выбрать начало" />
+        <EditText style="@style/DawnEdit"
+            android:id="@+id/extra_start"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:textSize="14sp"
+            android:inputType="text"
+            android:singleLine="true"
+            android:hint="Дата и время"
+            android:layout_weight="1" />
+        <EditText style="@style/DawnEdit"
+            android:id="@+id/extra_minutes"
+            android:layout_width="48dp"
+            android:layout_height="wrap_content"
+            android:textSize="14sp"
+            android:inputType="number"
+            android:singleLine="true"
+            android:hint="Мин" />
+        <TextView style="@style/PlannerBody"
+            android:layout_width="30dp"
+            android:layout_height="wrap_content"
+            android:text="мин"
+            android:textSize="12sp" />
+        <ToggleButton
+            android:id="@+id/extra_clear" style="@style/DawnButton"
+            android:layout_width="40dp"
+            android:layout_height="wrap_content"
+            android:textOn="×"
+            android:textOff="×"
+            android:textSize="20sp"
+            android:contentDescription="Очистить блок" />
     </LinearLayout>
 </LinearLayout>

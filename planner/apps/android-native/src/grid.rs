@@ -65,6 +65,14 @@ impl Grid {
         (dp as f32 * self.density).round() as i32
     }
 
+    pub fn at_top(&self, env: &mut JNIEnv<'_>) -> Result<bool> {
+        Ok(env.call_method(self.scroll.as_obj(), "getScrollY", "()I", &[])?.i()? == 0)
+    }
+
+    pub fn showing(&self, env:&mut JNIEnv<'_>)->Result<bool>{
+        Ok(env.call_method(self.frame.as_obj(),"getVisibility","()I",&[])?.i()?==0)
+    }
+
     pub fn toggle(&mut self, env: &mut JNIEnv<'_>) -> Result<bool> {
         let show = env.call_method(self.frame.as_obj(), "getVisibility", "()I", &[])?.i()? != 0;
         screens::int(env, self.frame.as_obj(), "setVisibility", if show { 0 } else { 8 })?;
@@ -164,7 +172,9 @@ impl Grid {
                 |b| b.span.start_utc(),
             );
             let anchor = (at - 3600).clamp(start, end);
-            let frame_top = env.call_method(frame, "getTop", "()I", &[])?.i()?;
+            let parent = env.call_method(frame, "getParent", "()Landroid/view/ViewParent;", &[])?.l()?;
+            let frame_top = env.call_method(frame, "getTop", "()I", &[])?.i()?
+                + env.call_method(parent, "getTop", "()I", &[])?.i()?;
             env.call_method(
                 self.scroll.as_obj(),
                 "scrollTo",

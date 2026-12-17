@@ -1,26 +1,250 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:orientation="horizontal" android:gravity="center_vertical">
-        <TextView android:id="@+id/day_title" style="@style/PlannerTitle" android:text="@string/today"
-            android:layout_width="0dp" android:layout_weight="1" android:textSize="26sp"/>
-        <ToggleButton android:id="@+id/close_week" style="@style/PlannerTabButton" android:layout_width="wrap_content"
-            android:layout_height="wrap_content" android:minHeight="48dp" android:textAllCaps="false"
-            android:textOff="День" android:textOn="День"/>
-        <ToggleButton android:id="@+id/open_settings" style="@style/PlannerSecondaryButton"
-            android:layout_width="48dp" android:layout_height="48dp" android:layout_marginBottom="0dp"
-            android:drawableStart="@drawable/gear" android:contentDescription="Настройки"
-            android:textOff="" android:textOn=""/>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:paddingHorizontal="20dp"
+    android:paddingTop="14dp"
+    android:background="@color/planner_surface">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <TextView
+            android:id="@+id/day_title" style="@style/PlannerBody"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:text="Неделя"
+            android:textSize="29sp"
+            android:layout_weight="1"
+            android:textStyle="bold"
+            android:textColor="@color/planner_text"
+            android:letterSpacing="-0.035" />
+        <ToggleButton
+            android:id="@+id/day_prev" style="@style/DawnButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:textOn=""
+            android:textOff=""
+            android:drawableStart="@drawable/ico_left"
+            android:paddingHorizontal="13dp"
+            android:contentDescription="Предыдущая неделя" />
+        <ToggleButton
+            android:id="@+id/day_next" style="@style/DawnButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:textOn=""
+            android:textOff=""
+            android:drawableStart="@drawable/ico_right"
+            android:paddingHorizontal="13dp"
+            android:contentDescription="Следующая неделя" />
+        <ToggleButton
+            android:id="@+id/open_settings" style="@style/DawnButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:textOn=""
+            android:textOff=""
+            android:drawableStart="@drawable/ico_settings"
+            android:paddingHorizontal="13dp"
+            android:contentDescription="Настройки" />
     </LinearLayout>
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
-<ToggleButton android:id="@+id/day_prev" style="@style/PlannerSecondaryButton"
-        android:layout_width="52dp" android:layout_height="wrap_content"  android:minWidth="48dp"
-        android:minHeight="48dp" android:textOn="‹" android:textOff="‹" android:textAllCaps="false" android:contentDescription="Предыдущая неделя" android:textSize="24sp"/><TextView android:id="@+id/today_date" style="@style/PlannerBody" android:layout_width="0dp"
-        android:layout_weight="1" android:gravity="center" android:textStyle="bold" /><ToggleButton android:id="@+id/day_next" style="@style/PlannerSecondaryButton"
-        android:layout_width="52dp" android:layout_height="wrap_content"  android:minWidth="48dp"
-        android:minHeight="48dp" android:textOn="›" android:textOff="›" android:textAllCaps="false" android:contentDescription="Следующая неделя" android:textSize="24sp"/>
+    <TextView
+        android:id="@+id/today_date" style="@style/PlannerBody"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text=""
+        android:textSize="15sp"
+        android:paddingBottom="12dp" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:layout_weight="1"
+            android:paddingHorizontal="2dp">
+            <ToggleButton
+                android:id="@+id/wd0" style="@style/DawnButton"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:textOn=""
+                android:textOff=""
+                android:paddingHorizontal="0dp"
+                android:background="@drawable/date_bg"
+                android:textColor="@color/date_text"
+                android:textSize="14sp"
+                android:lineSpacingExtra="4dp" />
+            <ProgressBar
+                android:id="@+id/load0" style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:progressTint="#047467"
+                android:progressBackgroundTint="#DFE5E4"
+                android:max="100" />
+        </LinearLayout>
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:layout_weight="1"
+            android:paddingHorizontal="2dp">
+            <ToggleButton
+                android:id="@+id/wd1" style="@style/DawnButton"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:textOn=""
+                android:textOff=""
+                android:paddingHorizontal="0dp"
+                android:background="@drawable/date_bg"
+                android:textColor="@color/date_text"
+                android:textSize="14sp"
+                android:lineSpacingExtra="4dp" />
+            <ProgressBar
+                android:id="@+id/load1" style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:progressTint="#047467"
+                android:progressBackgroundTint="#DFE5E4"
+                android:max="100" />
+        </LinearLayout>
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:layout_weight="1"
+            android:paddingHorizontal="2dp">
+            <ToggleButton
+                android:id="@+id/wd2" style="@style/DawnButton"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:textOn=""
+                android:textOff=""
+                android:paddingHorizontal="0dp"
+                android:background="@drawable/date_bg"
+                android:textColor="@color/date_text"
+                android:textSize="14sp"
+                android:lineSpacingExtra="4dp" />
+            <ProgressBar
+                android:id="@+id/load2" style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:progressTint="#047467"
+                android:progressBackgroundTint="#DFE5E4"
+                android:max="100" />
+        </LinearLayout>
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:layout_weight="1"
+            android:paddingHorizontal="2dp">
+            <ToggleButton
+                android:id="@+id/wd3" style="@style/DawnButton"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:textOn=""
+                android:textOff=""
+                android:paddingHorizontal="0dp"
+                android:background="@drawable/date_bg"
+                android:textColor="@color/date_text"
+                android:textSize="14sp"
+                android:lineSpacingExtra="4dp" />
+            <ProgressBar
+                android:id="@+id/load3" style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:progressTint="#047467"
+                android:progressBackgroundTint="#DFE5E4"
+                android:max="100" />
+        </LinearLayout>
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:layout_weight="1"
+            android:paddingHorizontal="2dp">
+            <ToggleButton
+                android:id="@+id/wd4" style="@style/DawnButton"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:textOn=""
+                android:textOff=""
+                android:paddingHorizontal="0dp"
+                android:background="@drawable/date_bg"
+                android:textColor="@color/date_text"
+                android:textSize="14sp"
+                android:lineSpacingExtra="4dp" />
+            <ProgressBar
+                android:id="@+id/load4" style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:progressTint="#047467"
+                android:progressBackgroundTint="#DFE5E4"
+                android:max="100" />
+        </LinearLayout>
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:layout_weight="1"
+            android:paddingHorizontal="2dp">
+            <ToggleButton
+                android:id="@+id/wd5" style="@style/DawnButton"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:textOn=""
+                android:textOff=""
+                android:paddingHorizontal="0dp"
+                android:background="@drawable/date_bg"
+                android:textColor="@color/date_text"
+                android:textSize="14sp"
+                android:lineSpacingExtra="4dp" />
+            <ProgressBar
+                android:id="@+id/load5" style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:progressTint="#047467"
+                android:progressBackgroundTint="#DFE5E4"
+                android:max="100" />
+        </LinearLayout>
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:layout_weight="1"
+            android:paddingHorizontal="2dp">
+            <ToggleButton
+                android:id="@+id/wd6" style="@style/DawnButton"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:textOn=""
+                android:textOff=""
+                android:paddingHorizontal="0dp"
+                android:background="@drawable/date_bg"
+                android:textColor="@color/date_text"
+                android:textSize="14sp"
+                android:lineSpacingExtra="4dp" />
+            <ProgressBar
+                android:id="@+id/load6" style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:progressTint="#047467"
+                android:progressBackgroundTint="#DFE5E4"
+                android:max="100" />
+        </LinearLayout>
     </LinearLayout>
-    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-        <LinearLayout android:id="@+id/week_rows" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:scrollbars="none">
+        <LinearLayout
+            android:id="@+id/week_rows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingTop="10dp">
+
+</LinearLayout>
     </ScrollView>
-    <include layout="@layout/navigation"/>
+    <include layout="@layout/navigation" />
 </LinearLayout>

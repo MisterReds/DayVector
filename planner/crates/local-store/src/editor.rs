@@ -71,3 +71,30 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
+
+impl Store {
+    /// Only change completion. Leave concurrent text, schedule and checklist edits intact.
+    pub fn set_completed(&mut self, id: &str, done: bool) -> StoreResult<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let old = super::read_plan(&tx, id)?;
+        if old.task.done != done {
+            tx.execute(
+                "UPDATE tasks SET done=? WHERE id=?",
+                rusqlite::params![done, id],
+            )?;
+            if super::sync::is_enabled(&tx)? {
+                let saved = super::read_plan(&tx, id)?;
+                if old.task.parent_id.is_some() {
+                    super::subtask_update::enqueue(&tx, &saved)?;
+                } else {
+                    let blocks = super::planning::blocks(&tx, id)?;
+                    super::sync::queue_changes(&tx, Some(&old), &saved, &blocks)?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}

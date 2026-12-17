@@ -1,4 +1,4 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_selected="true" android:color="#17398F"/>
-    <item android:color="@color/planner_secondary_text"/>
+    <item android:state_selected="true" android:color="#112B42" />
+    <item android:color="#455E70" />
 </selector>

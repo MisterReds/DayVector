@@ -152,9 +152,8 @@ impl Ui {
             ),
         )?;
         for (key, p) in [
-            ("day_prev", Page::Week(from - 1)),
+            ("day_prev", Page::Week(time::week(from - 1)?[0].start_utc())),
             ("day_next", Page::Week(to)),
-            ("close_week", Page::Day(time::day(at)?.start_utc())),
         ] {
             self.bind(env, a, root, key, Action::Navigate(p))?;
         }
@@ -167,7 +166,45 @@ impl Ui {
             .collect();
         let blocks = store.blocks_between(TimeSpan::new(from, to)?)?;
         let col = view(env, a, root, "week_rows")?;
-        for d in days {
+        let selected = time::day(at)?;
+        let labels = store.labels()?;
+        let mut minutes = [0usize; 7];
+        for (i, day) in days.iter().enumerate() {
+            for b in &blocks {
+                if tasks.contains_key(&b.task_id) {
+                    minutes[i] += ((b.span.end_utc().min(day.end_utc())
+                        - b.span.start_utc().max(day.start_utc()))
+                    .max(0)
+                        / 60) as usize;
+                }
+            }
+        }
+        let peak = minutes.iter().copied().max().unwrap_or(0).max(1);
+        for (i, d) in days.into_iter().enumerate() {
+            let date = time::local(d.start_utc())?;
+            let key = format!("wd{i}");
+            let v = view(env, a, root, &key)?;
+            button_text(
+                env,
+                &v,
+                &format!(
+                    "{}\n{}",
+                    ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][i],
+                    date.tm_mday
+                ),
+            )?;
+            set_bool(env, &v, "setSelected", d == selected)?;
+            self.bind(
+                env,
+                a,
+                root,
+                &key,
+                Action::Navigate(Page::Week(d.start_utc())),
+            )?;
+            dawn::progress(env, a, root, &format!("load{i}"), minutes[i] * 100 / peak)?;
+            if d.start_utc() < selected.start_utc() {
+                continue;
+            }
             let hits: Vec<_> = blocks
                 .iter()
                 .filter(|b| {
@@ -205,7 +242,7 @@ impl Ui {
                     Page::Day(d.start_utc())
                 },
                 if d == actual {
-                    0xff1d4ed8u32 as i32
+                    0xff112b42u32 as i32
                 } else {
                     0xff475569u32 as i32
                 },
@@ -213,23 +250,37 @@ impl Ui {
             for b in hits {
                 let t = &tasks[&b.task_id];
                 let start = time::clock(b.span.start_utc().max(d.start_utc()))?;
-                let end = if b.span.end_utc() >= d.end_utc() {
-                    "24:00".into()
-                } else {
-                    time::clock(b.span.end_utc())?
+                let duration = (b.span.end_utc().min(d.end_utc())
+                    - b.span.start_utc().max(d.start_utc()))
+                    / 60;
+                let length = match duration % 60 {
+                    0 => format!("{} ч", duration / 60),
+                    _ => format!("{duration} мин"),
                 };
-                env.with_local_frame(24, |env| {
-                    self.row(
+                env.with_local_frame(32, |env| -> Result<()> {
+                    let row = inflate(env, a, "week_row")?;
+                    dawn::field(env, a, &row, "hour", &start)?;
+                    dawn::field(env, a, &row, "duration", &length)?;
+                    let accent = view(env, a, &row, "accent")?;
+                    let color = labels
+                        .get(&t.id)
+                        .map(|l| tag_color(&l.project))
+                        .unwrap_or(0xffb9761au32 as i32);
+                    int(env, &accent, "setBackgroundColor", color)?;
+                    let btn = view(env, a, &row, "week_task")?;
+                    button_text(
+                        env,
+                        &btn,
+                        &format!("{}{}", if t.done { "✓ " } else { "" }, t.title),
+                    )?;
+                    self.bind(
                         env,
                         a,
-                        &col,
-                        &format!(
-                            "{start}–{end}   {}{}",
-                            if t.done { "✓ " } else { "" },
-                            t.title
-                        ),
-                        t.id.clone(),
-                    )
+                        &row,
+                        "week_task",
+                        Action::Push(Page::Card(Some(t.id.clone()))),
+                    )?;
+                    add(env, &col, &row)
                 })?;
             }
         }

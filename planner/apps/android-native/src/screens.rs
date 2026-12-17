@@ -1,3 +1,5 @@
+#[path="dawn.rs"]
+mod dawn;
 #[path = "planning_ui.rs"]
 mod planning_ui;
 #[path = "editor_ui.rs"]
@@ -82,6 +84,11 @@ pub enum Page {
     NewSubtask(String),
 }
 enum Action {
+    Quick,
+    Expand(GlobalRef),
+    Reveal(GlobalRef,GlobalRef),
+    ArchiveNew(String),
+    Complete(String,bool),
     SetStart(Start),
     Navigate(Page),
     Search(GlobalRef),
@@ -152,6 +159,9 @@ struct Card {
 #[derive(Default)]
 pub struct Ui {
     page: Page,
+    refresh_at: i64,
+    archive_new: Option<GlobalRef>,
+    quick_root: Option<GlobalRef>,
     history: crate::navigation::History<Page>,
     clicks: Vec<Click>,
     card: Option<Card>,
@@ -394,6 +404,8 @@ impl Ui {
             Page::Conflicts => "conflicts",
         };
         let root = inflate(env, a, layout)?;
+        let quick=matches!(page,Page::Card(None)) && !matches!(self.page,Page::Drafts)
+            && store.draft("new")?.is_none();
         if matches!(page, Page::Card(_) | Page::NewSubtask(_) | Page::Copy(_)) {
             let (card_id, parent_id) = match page {
                 Page::Copy(_) => (None,None),
@@ -402,48 +414,45 @@ impl Ui {
                 _ => unreachable!(),
             };
             next.build_card(env, a, &root, store, card_id, parent_id)?;
+            if quick {
+                dawn::sheet(env,a,&root,true)?;
+                dawn::field(env,a,&root,"card_heading","Новая задача")?;
+                let holder=env.new_global_ref(&root)?;
+                next.quick_root=Some(holder.clone());
+                next.bind(env,a,&root,"expand",Action::Expand(holder))?;
+                next.bind(env,a,&root,"quick_due",Action::Pick(picker::Field::Deadline))?;
+                next.bind(env,a,&root,"quick_time",Action::Pick(picker::Field::BlockStart))?;
+                let group=named_ref(env,a,&root,"project_fields")?;
+                let input=named_ref(env,a,&root,"project")?;
+                next.bind(env,a,&root,"quick_project",Action::Reveal(group,input))?;
+            } else {
+                for key in ["quick_chips","expand"] {let v=view(env,a,&root,key)?; visible(env,&v,false)?;}
+            }
             if let (Page::Day(at), Page::Card(None)) = (&self.page, &next.page) {
                 let card = next.card.as_mut().ok_or("No task card")?;
                 if card.last_values == card.initial {
                 let label = time::format(*at)?;
                 set_text(env, card.start.as_obj(), &format!("{} 09:00", &label[..10]))?;
                 set_text(env, card.minutes.as_obj(), "30")?;
+                if quick { dawn::field(env,a,&root,"quick_time",&format!("{} 09:00",&label[5..10]))?; }
                 card.last_values = card.inputs(env)?;
                 }
             }
         } else {
-            if !matches!(page, Page::Week(_) | Page::Categories | Page::Drafts | Page::Trash | Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
-                next.bind(env, a, &root, "open_settings", Action::Navigate(Page::Settings))?;
-                next.bind(
-                    env,
-                    a,
-                    &root,
-                    "add_task",
-                    Action::Push(Page::Card(None)),
-                )?;
+            let main=matches!(page,Page::Today|Page::Day(_)|Page::Inbox|Page::Search(_)|Page::Archive|Page::Filtered(_,_)|Page::Overdue);
+            if main {
+                next.bind(env,a,&root,"open_settings",Action::Navigate(Page::Settings))?;
+                next.bind(env,a,&root,"nav_overdue",Action::Navigate(Page::Overdue))?;
             }
-
-            next.bind(env, a, &root, "nav_today", Action::Navigate(Page::Today))?;
-            next.bind(env, a, &root, "nav_inbox", Action::Navigate(Page::Inbox))?;
-            next.bind(
-                env,
-                a,
-                &root,
-                "nav_overdue",
-                Action::Navigate(Page::Overdue),
-            )?;
-            if !matches!(page, Page::Week(_) | Page::Categories | Page::Drafts | Page::Trash | Page::Settings | Page::Mods | Page::Transfer | Page::Sync | Page::Conflicts) {
-                let active = match page {
-                    Page::Today => "nav_today",
-                    Page::Filtered(_,_) | Page::Inbox | Page::Archive | Page::Search(_) => "nav_inbox",
-                    Page::Day(_) => "nav_today",
-                    _ => "nav_overdue",
-                };
-                let selected = view(env, a, &root, active)?;
-                set_bool(env, &selected, "setSelected", true)?;
-                if !matches!(page, Page::Filtered(_,_) | Page::Day(_) | Page::Search(_) | Page::Archive) {
-                    set_bool(env, &selected, "setEnabled", false)?;
-                }
+            let at=match &page {Page::Day(t)|Page::Week(t)=>*t,_=>time::now()};
+            next.bind(env,a,&root,"open_week",Action::Navigate(Page::Week(at)))?;
+            next.bind(env,a,&root,"add_task",Action::Quick)?;
+            next.bind(env,a,&root,"nav_today",Action::Navigate(Page::Today))?;
+            next.bind(env,a,&root,"nav_inbox",Action::Navigate(Page::Inbox))?;
+            if main || matches!(page,Page::Week(_)|Page::Categories) {
+                let key=match page {Page::Week(_)=>"open_week",Page::Today|Page::Day(_)=>"nav_today",_=>"nav_inbox"};
+                let selected=view(env,a,&root,key)?;
+                set_bool(env,&selected,"setSelected",true)?;
             }
             if matches!(page, Page::Drafts | Page::Trash | Page::Mods | Page::Sync | Page::Transfer) {
                 next.bind(env, a, &root, "settings_back", Action::Navigate(Page::Settings))?;
@@ -488,7 +497,7 @@ impl Ui {
                 let now = time::now();
                 let actual = time::day(now)?;
                 let today = if let Page::Day(at) = page { time::day(at)? } else { actual };
-                next.bind(env,a,&root,"open_week",Action::Navigate(Page::Week(today.start_utc())))?;
+                next.refresh_at=now-now%60+60;
                 let date = view(env, a, &root, "today_date")?;
                 let title = view(env, a, &root, "day_title")?;
                 let heading = if today == actual { "Сегодня" }
@@ -506,10 +515,14 @@ impl Ui {
                 let tasks: Vec<_> = store.tasks()?.into_iter().filter(|t| !hidden.contains(&t.id)).collect();
                 let blocks: Vec<_> = store.blocks_between(today)?.into_iter().filter(|b| !hidden.contains(&b.task_id)).collect();
                 let all = view(env, a, &root, "today_all")?;
-                let accessible_heading = view(env, a, &root, "timeline_accessible_heading")?;
+                let labels=store.labels()?;
+                let planned:std::collections::HashSet<_>=blocks.iter().map(|b| &b.task_id).collect();
+                let done=tasks.iter().filter(|t|t.done && planned.contains(&t.id)).count();
+                dawn::field(env,a,&root,"day_count",&if planned.is_empty(){String::new()}else{format!("{done} из {} готово",planned.len())})?;
+                dawn::progress(env,a,&root,"day_progress",100*done/planned.len().max(1))?;
                 let empty = view(env, a, &root, "today_empty")?;
                 visible(env, &empty, blocks.is_empty())?;
-                visible(env, &accessible_heading, !blocks.is_empty())?;
+
                 let mut visuals = Vec::new();
                 for b in &blocks {
                     if let Some(t) = tasks.iter().find(|t| t.id == b.task_id) {
@@ -521,7 +534,13 @@ impl Ui {
                             t.title
                         );
                         env.with_local_frame(24, |env| {
-                            next.row(env, a, &all, &label, t.id.clone())
+                            let mut info=labels.get(&t.id).map(|v|v.project.clone()).unwrap_or_default();
+                            let plan=store.task_plan(&t.id)?;
+                            if !plan.checklist.is_empty(){
+                                if !info.is_empty(){info.push_str("  /  ");}
+                                info.push_str(&format!("{} из {} пунктов",plan.checklist.iter().filter(|v|v.done).count(),plan.checklist.len()));
+                            }
+                            next.agenda(env,a,&all,t,Some(b),&info,now)
                         })?;
                         visuals.push(grid::Block {
                             id: t.id.clone(),
@@ -541,18 +560,32 @@ impl Ui {
                 }
                 let overdue = store.overdue(time::now())?.into_iter().filter(|t| !hidden.contains(&t.id)).collect::<Vec<_>>();
                 let column = view(env, a, &root, "overdue_tasks")?;
-                let empty = view(env, a, &root, "overdue_empty")?;
-                visible(env, &empty, overdue.is_empty())?;
+                let overdue_button=view(env,a,&root,"nav_overdue")?;
+                button_text(env,&overdue_button,&if overdue.is_empty(){"Нет просроченных задач".into()}else{format!("Просрочено   ·   {}",overdue.len())})?;
+                if overdue.is_empty(){int(env,&overdue_button,"setTextColor",0xff536878u32 as i32)?;}
                 for t in overdue {
                     env.with_local_frame(24, |env| {
-                        next.row(env, a, &column, &t.title, t.id.clone())
+                        let deadline=store.task_plan(&t.id)?.deadline_utc.map(time::format).transpose()?.unwrap_or_default();
+                        next.agenda(env,a,&column,&t,None,&deadline,now)
                     })?;
                 }
             } else {
+                if page == Page::Inbox {
+                    next.archive_new = Some(named_ref(env,a,&root,"archive_new")?);
+                }
                 next.bind(env,a,&root,"open_filters",Action::Navigate(Page::Categories))?;
                 let labels=store.labels()?;
                 let search = view(env, a, &root, "search_bar")?;
                 let switch = view(env, a, &root, "archive_switch")?;
+                let show=view(env,a,&root,"show_search")?;
+                let searchable=!matches!(page,Page::Overdue|Page::Filtered(_,_));
+                visible(env,&show,searchable)?;
+                if searchable {
+                    let group=env.new_global_ref(&search)?;
+                    let editor=named_ref(env,a,&root,"search_text")?;
+                    next.bind(env,a,&root,"show_search",Action::Reveal(group,editor))?;
+                    visible(env,&search,matches!(page,Page::Search(_)))?;
+                }
                 let hidden = store.hidden_tasks()?;
                 let tasks: Vec<_> = store.tasks()?.into_iter().filter(|t| !hidden.contains(&t.id)).collect();
                 let mut progress = std::collections::HashMap::<&str, (usize, usize)>::new();
@@ -613,11 +646,6 @@ impl Ui {
                 }
                 visible(env, &empty, items.is_empty())?;
                 for t in items {
-                    let label = if t.done {
-                        format!("✓  {}", t.title)
-                    } else {
-                        t.title
-                    };
                     env.with_local_frame(24, |env| {
                         if page == Page::Overdue {
                             if let Some(at) = store.task_plan(&t.id)?.deadline_utc {
@@ -627,7 +655,7 @@ impl Ui {
                                 add(env, &column, &stamp)?;
                             }
                         }
-                        next.row(env, a, &column, &label, t.id.clone())?;
+                        next.agenda(env,a,&column,&t,None,"",time::now())?;
                         if let Some(l)=labels.get(&t.id){ Self::badges(env,a,&column,l)?; }
                         let mut details = Vec::new();
                         if let Some(parent) = t.parent_id.as_ref().and_then(|id| tasks.iter().find(|p| &p.id == id)) {
@@ -650,7 +678,8 @@ impl Ui {
         // Do not steal autofocus to the first field and open IME on navigation.
         set_bool(env, &root, "setFocusableInTouchMode", true)?;
         env.call_method(&root, "requestFocus", "()Z", &[])?;
-        set_content(env, a, &root)?;
+        if self.card.is_some() || matches!(self.page, Page::Search(_) | Page::Inbox) { dawn::hide_keyboard(env,a)?; }
+        if quick {dawn::overlay(env,a,&root)?;}else{set_content(env,a,&root)?;}
         *self = next;
         Ok(())
     }
@@ -928,11 +957,24 @@ impl Ui {
     }
 
     pub fn tick(&mut self, env: &mut JNIEnv<'_>, a: &JObject<'_>, store: &mut Store) -> Result<()> {
+        if self.refresh_at>0 && time::now()>=self.refresh_at {
+            self.refresh_at=time::now()+60;
+            if self.grid.as_ref().is_none_or(|g|g.at_top(env).unwrap_or(false) && !g.showing(env).unwrap_or(true)){
+                self.show(env,a,store,self.page.clone())?;
+            }
+        }
         self.poll_sync(env, a, store)?;
         self.poll_transfer(env, a, store)?;
         if let Some(picker) = self.picker.as_ref() {
             if picker.check(env)? {
                 self.picker = None;
+                if let (Some(root),Some(card))=(&self.quick_root,&self.card){
+                    if !text(env,&card.start)?.is_empty() && text(env,&card.minutes)?.is_empty(){
+                        set_text(env,card.minutes.as_obj(),"30")?;
+                    }
+                    dawn::sheet(env,a,root.as_obj(),false)?;
+                    self.quick_root=None;
+                }
             }
             return Ok(());
         }
@@ -965,6 +1007,23 @@ impl Ui {
                 }
             }
             match &b.action {
+                Action::Quick=>self.push_page(env,a,store,Page::Card(None))?,
+                Action::Expand(root)=>{dawn::sheet(env,a,root.as_obj(),false)?; self.quick_root=None;},
+                Action::Reveal(group,input)=>{
+                    visible(env,group.as_obj(),true)?;
+                    dawn::focus(env,a,input.as_obj())?;
+                }
+                Action::ArchiveNew(id)=>{
+                    store.trash_local(id)?;
+                    self.show(env,a,store,Page::Inbox)?;
+                }
+                Action::Complete(id,done)=>{
+                    if let Err(e)=store.set_completed(id,*done){
+                        let message=env.new_string(e.to_string())?;
+                        let toast=env.call_static_method("android/widget/Toast","makeText","(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;",&[JValue::Object(a),JValue::Object(&message),JValue::Int(1)])?.l()?;
+                        env.call_method(&toast,"show","()V",&[])?;
+                    } else {self.show(env,a,store,self.page.clone())?;}
+                }
                 Action::SetStart(choice) => {
                     if choice.save(&self.private_dir).is_ok() {
                         self.show(env, a, store, Page::Settings)?;
@@ -978,7 +1037,7 @@ impl Ui {
                 Action::ToggleGrid => {
                     if let Some(grid) = self.grid.as_mut() {
                         let shown = grid.toggle(env)?;
-                        button_text(env, b.button.as_obj(), if shown { "Показать списком" } else { "По часам" })?;
+                        button_text(env, b.button.as_obj(), if shown { "Списком" } else { "По часам" })?;
                     }
                 }
                 Action::Search(editor) => {
@@ -1070,6 +1129,12 @@ impl Ui {
                                 && card.parent_id.is_none()
                                 && saved.block.is_none();
                             self.return_after_save(env, a, store, force_inbox)?;
+                            if force_inbox {
+                                if let Some(button) = self.archive_new.take() {
+                                    visible(env,button.as_obj(),true)?;
+                                    self.clicks.push(Click {button, action:Action::ArchiveNew(saved.task.id)});
+                                }
+                            }
                         }
                         Err(e) => set_text(env, card.error.as_obj(), &e.to_string())?,
                     }

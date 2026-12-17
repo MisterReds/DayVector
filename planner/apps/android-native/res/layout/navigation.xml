@@ -1,10 +1,58 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent" android:layout_height="wrap_content"
-    android:orientation="horizontal" android:baselineAligned="false">
-    <ToggleButton style="@style/PlannerTabButton" android:id="@+id/nav_today" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-        android:minHeight="48dp" android:textOff="@string/today" android:textOn="@string/today" android:textAllCaps="false" />
-    <ToggleButton style="@style/PlannerTabButton" android:id="@+id/nav_inbox" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-        android:minHeight="48dp" android:textOff="@string/inbox" android:textOn="@string/inbox" android:textAllCaps="false" />
-    <ToggleButton style="@style/PlannerTabButton" android:id="@+id/nav_overdue" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-        android:minHeight="48dp" android:textOff="@string/overdue" android:textOn="@string/overdue" android:textAllCaps="false" />
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#DFE5E4" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingVertical="9dp"
+        android:paddingHorizontal="8dp">
+        <ToggleButton
+            android:id="@+id/nav_today" style="@style/DawnButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:textOn="День"
+            android:textOff="День"
+            android:layout_weight="1"
+            android:drawableTop="@drawable/ico_day"
+            android:drawablePadding="4dp"
+            android:paddingVertical="7dp"
+            android:textSize="12sp" />
+        <ToggleButton
+            android:id="@+id/open_week" style="@style/DawnButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:textOn="Неделя"
+            android:textOff="Неделя"
+            android:layout_weight="1"
+            android:drawableTop="@drawable/ico_week"
+            android:drawablePadding="4dp"
+            android:paddingVertical="7dp"
+            android:textSize="12sp" />
+        <ToggleButton
+            android:id="@+id/nav_inbox" style="@style/DawnButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:textOn="Входящие"
+            android:textOff="Входящие"
+            android:layout_weight="1"
+            android:drawableTop="@drawable/ico_inbox"
+            android:drawablePadding="4dp"
+            android:paddingVertical="7dp"
+            android:textSize="12sp" />
+        <ToggleButton
+            android:id="@+id/add_task" style="@style/DawnButton"
+            android:layout_width="54dp"
+            android:layout_height="54dp"
+            android:textOn=""
+            android:textOff=""
+            android:paddingHorizontal="16dp"
+            android:drawableStart="@drawable/ico_plus"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/sun_button"
+            android:contentDescription="Добавить задачу" />
+    </LinearLayout>
 </LinearLayout>

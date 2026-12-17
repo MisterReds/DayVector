@@ -216,7 +216,7 @@ def finish(nodes):
     assert snapshot("restart")==saved
     launch()
     home=screen()
-    assert any("10:00" in t and "ChildEdited" in t for _,t,_ in home)
+    assert any(t=="10:00" for _,t,_ in home) and any(t=="ChildEdited" for _,t,_ in home)
     tap("nav_overdue",home)
     assert any(t=="ChildEdited" for _,t,_ in screen())
     stop()

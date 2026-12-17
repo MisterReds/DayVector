@@ -83,3 +83,34 @@ fn upgrade_v16_preserves_tasks_and_separates_local_edits() {
     drop(db);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn completion_only_changes_status_and_survives_restart() {
+    let path = std::env::temp_dir().join(format!("dv-complete-{}.sqlite", Uuid::new_v4()));
+    let mut db = Store::open(&path).unwrap();
+    let mut card = new(None);
+    card.body_md = "Контакты".into();
+    card.block = Some(planner_domain::TimeSpan::new(1800000000, 1800003600).unwrap());
+    card.checklist.push(planner_domain::ChecklistDraft {
+        id: None,
+        title: Title::parse("Пункт").unwrap(),
+        done: false,
+    });
+    let mut saved = db.save_card(card).unwrap();
+    let id = saved.task.id.clone();
+    db.enable_sync().unwrap();
+    let queued = db.queued_sync_operations().unwrap();
+    assert!(db.set_completed("missing", true).is_err());
+    db.set_completed(&id, true).unwrap();
+    db.set_completed(&id, true).unwrap();
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    saved.task.done = true;
+    assert_eq!(db.task_plan(&id).unwrap(), saved);
+    assert_eq!(db.queued_sync_operations().unwrap(), queued + 1);
+    db.set_completed(&id, false).unwrap();
+    saved.task.done = false;
+    assert_eq!(db.task_plan(&id).unwrap(), saved);
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+}

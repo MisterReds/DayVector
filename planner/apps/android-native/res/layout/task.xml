@@ -1,86 +1,402 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
-    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-            <TextView style="@style/PlannerTitle" android:text="@string/task" />
-            <TextView style="@style/PlannerSection" android:labelFor="@+id/task_title" android:text="@string/title_label" />
-            <EditText android:id="@id/task_title" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:minHeight="48dp" android:inputType="textCapSentences" android:singleLine="true" />
-            <CheckBox android:id="@+id/task_done" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:minHeight="48dp" android:text="Выполнено" />
-            <TextView android:id="@+id/task_parent" style="@style/PlannerBody" android:visibility="gone" />
-            <TextView android:id="@+id/subtasks_heading" style="@style/PlannerSection" android:text="Подзадачи" android:visibility="gone" />
-            <LinearLayout android:id="@+id/subtask_rows" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:orientation="vertical" />
-            <ToggleButton android:id="@+id/add_subtask" style="@style/PlannerSecondaryButton"
-                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
-                android:layout_marginTop="8dp" android:textColor="@color/planner_accent"
-                android:textOff="＋ Добавить подзадачу" android:textOn="＋ Добавить подзадачу" android:textAllCaps="false" android:visibility="gone" />
-            <TextView android:id="@+id/received_plan_heading" style="@style/PlannerSection"
-                android:text="Получено с сервера" android:visibility="gone" />
-            <TextView android:id="@+id/received_plan_body" style="@style/PlannerBody"
-                android:visibility="gone" />
-            <ToggleButton android:id="@+id/child_keep" style="@style/PlannerSecondaryButton"
-                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
-                android:textOff="Оставить мою" android:textOn="Оставить мою" android:textAllCaps="false" android:visibility="gone" />
-            <ToggleButton android:id="@+id/child_take" style="@style/PlannerSecondaryButton"
-                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
-                android:textOff="Принять с сервера" android:textOn="Принять с сервера" android:textAllCaps="false" android:visibility="gone" />
-            <TextView style="@style/PlannerSection" android:labelFor="@+id/task_deadline" android:text="@string/deadline" />
-            <EditText android:id="@id/task_deadline" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:singleLine="true" android:inputType="text" android:hint="ГГГГ-ММ-ДД ЧЧ:ММ" />
-            <ToggleButton android:id="@+id/pick_deadline" style="@style/PlannerSecondaryButton"
-                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
-                android:textOff="Выбрать дедлайн" android:textOn="Выбрать дедлайн" android:textAllCaps="false" />
-            <TextView style="@style/PlannerSection" android:labelFor="@+id/block_start" android:text="@string/planned_block" />
-            <EditText android:id="@id/block_start" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:singleLine="true" android:inputType="text" android:hint="ГГГГ-ММ-ДД ЧЧ:ММ" />
-            <ToggleButton android:id="@+id/pick_block" style="@style/PlannerSecondaryButton"
-                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
-                android:textOff="Выбрать начало блока" android:textOn="Выбрать начало блока" android:textAllCaps="false" />
-            <EditText android:id="@+id/block_minutes" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:inputType="number" android:singleLine="true" android:hint="Длительность в минутах" />
-            <LinearLayout android:id="@+id/more_blocks" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
-            <ToggleButton android:id="@+id/add_block" style="@style/PlannerSecondaryButton" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:minHeight="48dp" android:textAllCaps="false"
-            android:textOff="＋ Ещё блок" android:textOn="＋ Ещё блок"/>
-            <TextView style="@style/PlannerSection" android:text="Проект и теги"/>
-            <EditText android:id="@+id/project" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:singleLine="true" android:inputType="text" android:minHeight="48dp" android:hint="Название проекта"/>
-            <EditText android:id="@+id/tags" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:singleLine="true" android:inputType="text" android:minHeight="48dp" android:hint="Теги через запятую"/>
-            <TextView style="@style/PlannerBody" android:text="Сохраняются на устройстве и в резервной копии."/>
-            <TextView style="@style/PlannerSection" android:text="@string/checklist" />
-            <LinearLayout android:id="@+id/check_rows" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:orientation="vertical" />
-            <EditText android:id="@+id/check_input" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:singleLine="true" android:inputType="textCapSentences" android:hint="Новый пункт" />
-            <ToggleButton android:id="@+id/check_add" style="@style/PlannerSecondaryButton"
-                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
-                android:textOff="Добавить пункт" android:textOn="Добавить пункт" android:textAllCaps="false" />
-            <TextView style="@style/PlannerSection" android:labelFor="@+id/task_note" android:text="@string/note_label" />
-            <EditText android:id="@id/task_note" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:minHeight="48dp" android:inputType="textMultiLine|textCapSentences" />
-            <TextView android:id="@+id/task_saved_links" style="@style/PlannerBody"
-                android:autoLink="web" android:visibility="gone" />
-            <LinearLayout android:id="@+id/task_mods" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:orientation="vertical" />
-            <ToggleButton android:id="@+id/trash_card" style="@style/PlannerSecondaryButton"
-                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
-                android:layout_marginTop="20dp" android:textColor="@color/planner_overdue" android:visibility="gone"
-                android:textOn="В корзину на устройстве" android:textOff="В корзину на устройстве" android:textAllCaps="false"/>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/planner_surface"
+    android:clickable="true">
+    <LinearLayout
+        android:id="@+id/panel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="10dp"
+        android:background="@drawable/paper"
+        android:layout_gravity="bottom">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <ToggleButton
+                android:id="@+id/leave_card" style="@style/DawnButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:textOn=""
+                android:textOff=""
+                android:drawableStart="@drawable/ico_back"
+                android:paddingHorizontal="13dp"
+                android:contentDescription="Назад" />
+            <TextView
+                android:id="@+id/card_heading" style="@style/PlannerBody"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:text="Задача"
+                android:textSize="17sp"
+                android:layout_weight="1"
+                android:textStyle="bold"
+                android:textColor="@color/planner_text"
+                android:gravity="center" />
+            <ToggleButton
+                android:id="@+id/discard_card" style="@style/DawnButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textOn="Сбросить"
+                android:textOff="Сбросить"
+                android:textColor="#AB3C27" />
         </LinearLayout>
-    </ScrollView>
-    <TextView android:id="@+id/draft_status" style="@style/PlannerBody" android:textSize="13sp" android:accessibilityLiveRegion="polite"/>
-    <TextView android:id="@+id/card_error" style="@style/PlannerBody" android:textColor="@color/planner_overdue" />
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
-        <ToggleButton android:id="@+id/leave_card" style="@style/PlannerTabButton"
-            android:layout_width="0dp" android:layout_weight="0.8" android:layout_height="wrap_content" android:minHeight="48dp"
-            android:textSize="14sp" android:paddingHorizontal="2dp" android:textOff="Назад" android:textOn="Назад" android:textAllCaps="false"/>
-        <ToggleButton android:id="@+id/discard_card" style="@style/PlannerTabButton"
-            android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp"
-            android:textSize="14sp" android:paddingHorizontal="2dp" android:textOff="Сбросить" android:textOn="Сбросить" android:textAllCaps="false"/>
-        <ToggleButton android:id="@+id/save_task" style="@style/PlannerPrimaryButton"
-            android:layout_width="0dp" android:layout_weight="1.35" android:layout_height="wrap_content" android:minHeight="48dp"
-            android:textSize="14sp" android:paddingHorizontal="2dp" android:textOff="Сохранить" android:textOn="Сохранить" android:textAllCaps="false"/>
-    </LinearLayout>
+        <ScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_weight="1" android:scrollbars="none">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <CheckBox
+                        android:id="@+id/task_done"
+                        android:button="@drawable/check_circle"
+                        android:layout_width="40dp"
+                        android:layout_height="48dp"
+                        android:contentDescription="Выполнено" />
+                    <EditText style="@style/DawnEdit"
+                        android:id="@+id/task_title"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:textSize="23sp"
+                        android:inputType="textCapSentences"
+                        android:singleLine="true"
+                        android:hint="Название задачи"
+                        android:layout_weight="1"
+                        android:textStyle="bold"
+                        android:letterSpacing="-0.025" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/quick_chips"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <ToggleButton
+                        android:id="@+id/quick_due" style="@style/DawnButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:textOn="Срок"
+                        android:textOff="Срок"
+                        android:layout_weight="1"
+                        android:drawableStart="@drawable/ico_flag"
+                        android:layout_marginHorizontal="2dp"
+                        android:background="@drawable/mist"
+                        android:paddingHorizontal="5dp" />
+                    <ToggleButton
+                        android:id="@+id/quick_time" style="@style/DawnButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:textOn="Время"
+                        android:textOff="Время"
+                        android:layout_weight="1"
+                        android:drawableStart="@drawable/ico_time"
+                        android:layout_marginHorizontal="2dp"
+                        android:background="@drawable/mist"
+                        android:paddingHorizontal="5dp" />
+                    <ToggleButton
+                        android:id="@+id/quick_project" style="@style/DawnButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:textOn="Проект"
+                        android:textOff="Проект"
+                        android:layout_weight="1"
+                        android:drawableStart="@drawable/ico_folder"
+                        android:layout_marginHorizontal="2dp"
+                        android:background="@drawable/mist"
+                        android:paddingHorizontal="5dp" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/project_fields"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <EditText style="@style/DawnEdit"
+                        android:id="@+id/project"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:textSize="15sp"
+                        android:inputType="textCapSentences"
+                        android:singleLine="true"
+                        android:hint="Проект"
+                        android:layout_weight="1" />
+                    <EditText style="@style/DawnEdit"
+                        android:id="@+id/tags"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:textSize="15sp"
+                        android:inputType="text"
+                        android:singleLine="true"
+                        android:hint="Теги через запятую"
+                        android:layout_weight="1"
+                        android:textColor="#047467" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/details"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+                    <EditText style="@style/DawnEdit"
+                        android:id="@+id/task_note"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textSize="15sp"
+                        android:inputType="textMultiLine|textCapSentences"
+                        android:singleLine="false"
+                        android:hint="Добавить заметку…"
+                        android:textColor="#536878" />
+                    <TextView
+                        android:id="@+id/task_saved_links" style="@style/PlannerBody"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text=""
+                        android:textSize="14sp"
+                        android:autoLink="web"
+                        android:visibility="gone" />
+                    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#DFE5E4" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <ToggleButton
+                            android:id="@+id/pick_deadline" style="@style/DawnButton"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:textOn=""
+                            android:textOff=""
+                            android:drawableStart="@drawable/ico_flag"
+                            android:paddingHorizontal="13dp"
+                            android:contentDescription="Выбрать срок" />
+                        <TextView style="@style/PlannerBody"
+                            android:layout_width="58dp"
+                            android:layout_height="wrap_content"
+                            android:text="Срок"
+                            android:textSize="15sp"
+                            android:textStyle="bold"
+                            android:textColor="@color/planner_text" />
+                        <EditText style="@style/DawnEdit"
+                            android:id="@+id/task_deadline"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:textSize="15sp"
+                            android:inputType="text"
+                            android:singleLine="true"
+                            android:hint="Дата и время"
+                            android:layout_weight="1"
+                            android:gravity="end|center_vertical" />
+                    </LinearLayout>
+                    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#DFE5E4" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <TextView style="@style/PlannerBody"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:text="Время в расписании"
+                            android:textSize="18sp"
+                            android:textStyle="bold"
+                            android:textColor="@color/planner_text"
+                            android:layout_weight="1" />
+                        <ToggleButton
+                            android:id="@+id/add_block" style="@style/DawnButton"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:textOn=""
+                            android:textOff=""
+                            android:drawableStart="@drawable/ico_plus"
+                            android:paddingHorizontal="13dp"
+                            android:contentDescription="Ещё блок" />
+                    </LinearLayout>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:background="@drawable/mist"
+                        android:layout_marginVertical="3dp">
+                        <ToggleButton
+                            android:id="@+id/pick_block" style="@style/DawnButton"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:textOn=""
+                            android:textOff=""
+                            android:drawableStart="@drawable/ico_week"
+                            android:paddingHorizontal="13dp"
+                            android:contentDescription="Выбрать начало" />
+                        <EditText style="@style/DawnEdit"
+                            android:id="@+id/block_start"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:textSize="14sp"
+                            android:inputType="text"
+                            android:singleLine="true"
+                            android:hint="Дата и время"
+                            android:layout_weight="1" />
+                        <EditText style="@style/DawnEdit"
+                            android:id="@+id/block_minutes"
+                            android:layout_width="48dp"
+                            android:layout_height="wrap_content"
+                            android:textSize="14sp"
+                            android:inputType="number"
+                            android:singleLine="true"
+                            android:hint="Мин" />
+                        <TextView style="@style/PlannerBody"
+                            android:layout_width="30dp"
+                            android:layout_height="wrap_content"
+                            android:text="мин"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                    <LinearLayout
+                        android:id="@+id/more_blocks"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
 </LinearLayout>
+                    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#DFE5E4" />
+                    <TextView style="@style/PlannerBody"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Чек-лист"
+                        android:textSize="18sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/planner_text"
+                        android:paddingTop="14dp" />
+                    <LinearLayout
+                        android:id="@+id/check_rows"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <EditText style="@style/DawnEdit"
+                            android:id="@+id/check_input"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:textSize="15sp"
+                            android:inputType="textCapSentences"
+                            android:singleLine="true"
+                            android:hint="Новый пункт"
+                            android:layout_weight="1" />
+                        <ToggleButton
+                            android:id="@+id/check_add" style="@style/DawnButton"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:textOn=""
+                            android:textOff=""
+                            android:drawableStart="@drawable/ico_plus"
+                            android:paddingHorizontal="13dp"
+                            android:contentDescription="Добавить пункт" />
+                    </LinearLayout>
+                    <TextView android:id="@+id/task_parent" style="@style/PlannerBody" android:visibility="gone" />
+                    <TextView
+                        android:id="@+id/subtasks_heading" style="@style/PlannerSection"
+                        android:text="Подзадачи"
+                        android:visibility="gone" />
+                    <LinearLayout
+                        android:id="@+id/subtask_rows"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+                    <ToggleButton
+                        android:id="@+id/add_subtask" style="@style/PlannerSecondaryButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:layout_marginTop="8dp"
+                        android:textColor="@color/planner_accent"
+                        android:textOff="＋ Добавить подзадачу"
+                        android:textOn="＋ Добавить подзадачу"
+                        android:textAllCaps="false"
+                        android:visibility="gone" />
+                    <TextView
+                        android:id="@+id/received_plan_heading" style="@style/PlannerSection"
+                        android:text="Получено с сервера"
+                        android:visibility="gone" />
+                    <TextView android:id="@+id/received_plan_body" style="@style/PlannerBody" android:visibility="gone" />
+                    <ToggleButton
+                        android:id="@+id/child_keep" style="@style/PlannerSecondaryButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:textOff="Оставить мою"
+                        android:textOn="Оставить мою"
+                        android:textAllCaps="false"
+                        android:visibility="gone" />
+                    <ToggleButton
+                        android:id="@+id/child_take" style="@style/PlannerSecondaryButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:textOff="Принять с сервера"
+                        android:textOn="Принять с сервера"
+                        android:textAllCaps="false"
+                        android:visibility="gone" />
+                    <LinearLayout
+                        android:id="@+id/task_mods"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+                    <ToggleButton
+                        android:id="@+id/trash_card" style="@style/PlannerSecondaryButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:layout_marginTop="20dp"
+                        android:textColor="@color/planner_overdue"
+                        android:visibility="gone"
+                        android:textOn="В корзину на устройстве"
+                        android:textOff="В корзину на устройстве"
+                        android:textAllCaps="false" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+        <TextView
+            android:id="@+id/draft_status" style="@style/PlannerBody"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text=""
+            android:textSize="12sp"
+            android:accessibilityLiveRegion="polite" />
+        <TextView
+            android:id="@+id/card_error" style="@style/PlannerBody"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text=""
+            android:textSize="14sp"
+            android:textColor="#AB3C27"
+            android:accessibilityLiveRegion="polite" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <ToggleButton
+                android:id="@+id/expand" style="@style/DawnButton"
+                android:layout_width="106dp"
+                android:layout_height="wrap_content"
+                android:textOn="Все поля  ›"
+                android:textOff="Все поля  ›"
+                android:textColor="#185E7A"
+                android:textSize="15sp" />
+            <ToggleButton
+                android:id="@+id/save_task" style="@style/PlannerPrimaryButton"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:textOn="Сохранить"
+                android:textOff="Сохранить"
+                android:layout_weight="1"
+                android:textAllCaps="false" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

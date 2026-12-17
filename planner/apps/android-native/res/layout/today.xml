@@ -1,48 +1,164 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:orientation="horizontal" android:gravity="center_vertical">
-        <TextView android:id="@+id/day_title" style="@style/PlannerTitle" android:text="@string/today"
-            android:layout_width="0dp" android:layout_weight="1" android:textSize="26sp"/>
-        <ToggleButton android:id="@+id/open_week" style="@style/PlannerTabButton" android:layout_width="wrap_content"
-            android:layout_height="wrap_content" android:minHeight="48dp" android:textAllCaps="false"
-            android:textOff="Неделя" android:textOn="Неделя"/>
-        <ToggleButton android:id="@+id/open_settings" style="@style/PlannerSecondaryButton"
-            android:layout_width="48dp" android:layout_height="48dp" android:layout_marginBottom="0dp"
-            android:drawableStart="@drawable/gear" android:contentDescription="Настройки"
-            android:textOff="" android:textOn=""/>
-    </LinearLayout>
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
-<ToggleButton android:id="@+id/day_prev" style="@style/PlannerSecondaryButton"
-        android:layout_width="52dp" android:layout_height="wrap_content"  android:minWidth="48dp"
-        android:minHeight="48dp" android:textOn="‹" android:textOff="‹" android:textAllCaps="false" android:contentDescription="Предыдущий день" android:textSize="24sp"/><TextView android:id="@+id/today_date" style="@style/PlannerBody" android:layout_width="0dp"
-        android:layout_weight="1" android:gravity="center" android:textStyle="bold" /><ToggleButton android:id="@+id/day_next" style="@style/PlannerSecondaryButton"
-        android:layout_width="52dp" android:layout_height="wrap_content"  android:minWidth="48dp"
-        android:minHeight="48dp" android:textOn="›" android:textOff="›" android:textAllCaps="false" android:contentDescription="Следующий день" android:textSize="24sp"/>
-    </LinearLayout>
-    <ToggleButton android:id="@+id/day_view" style="@style/PlannerSecondaryButton"
-        android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:minHeight="48dp" android:textAllCaps="false" android:visibility="gone"
-        android:textOn="Показать списком" android:textOff="Показать списком" />
-    <ScrollView android:id="@+id/today_scroll" android:layout_width="match_parent"
-        android:layout_height="0dp" android:layout_weight="1" android:fillViewport="true">
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/planner_surface">
+    <ScrollView
+        android:id="@+id/today_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:scrollbars="none">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-            <TextView style="@style/PlannerSection" android:text="@string/timeline" />
-            <TextView android:id="@+id/today_empty" style="@style/PlannerBody" android:text="@string/today_empty"
-                android:layout_marginTop="10dp" android:lineSpacingExtra="3dp"
-                android:padding="16dp" android:textColor="@color/planner_launcher_background"
-                android:background="@drawable/planner_empty" />
-            <FrameLayout android:id="@+id/today_timeline" android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
-            <TextView android:id="@+id/timeline_accessible_heading" style="@style/PlannerSection"
-                android:text="Все блоки списком" />
-            <LinearLayout android:id="@+id/today_all" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:orientation="vertical" />
-            <TextView style="@style/PlannerSection" android:text="@string/overdue" android:textColor="@color/planner_overdue" />
-            <TextView android:id="@+id/overdue_empty" style="@style/PlannerBody" android:text="@string/overdue_empty" />
-            <LinearLayout android:id="@+id/overdue_tasks" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/dawn"
+                android:minHeight="190dp"
+                android:paddingTop="12dp"
+                android:paddingHorizontal="22dp">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <TextView
+                        android:id="@+id/day_title" style="@style/PlannerBody"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:text="Сегодня"
+                        android:textSize="32sp"
+                        android:layout_weight="1"
+                        android:textStyle="bold"
+                        android:textColor="#FFFFFF"
+                        android:letterSpacing="-0.03" />
+                    <ToggleButton
+                        android:id="@+id/open_settings" style="@style/DawnButton"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:textOn=""
+                        android:textOff=""
+                        android:drawableStart="@drawable/ico_settings_w"
+                        android:paddingHorizontal="13dp"
+                        android:contentDescription="Настройки" />
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/today_date" style="@style/PlannerBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text=""
+                    android:textSize="15sp"
+                    android:textColor="#FFFFFF" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <ToggleButton
+                        android:id="@+id/day_prev" style="@style/DawnButton"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:textOn=""
+                        android:textOff=""
+                        android:drawableStart="@drawable/ico_left_w"
+                        android:paddingHorizontal="13dp"
+                        android:contentDescription="Предыдущий день" />
+                    <ToggleButton
+                        android:id="@+id/day_next" style="@style/DawnButton"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:textOn=""
+                        android:textOff=""
+                        android:drawableStart="@drawable/ico_right_w"
+                        android:paddingHorizontal="13dp"
+                        android:contentDescription="Следующий день" />
+                </LinearLayout>
+            </LinearLayout>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="20dp"
+                android:paddingBottom="20dp">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <TextView style="@style/PlannerBody"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:text="План дня"
+                        android:textSize="20sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/planner_text"
+                        android:layout_weight="1" />
+                    <TextView
+                        android:id="@+id/day_count" style="@style/PlannerBody"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text=""
+                        android:textSize="13sp" />
+                    <ToggleButton
+                        android:id="@+id/day_view" style="@style/DawnButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textOn="По часам"
+                        android:textOff="По часам"
+                        android:visibility="gone"
+                        android:layout_marginStart="6dp"
+                        android:textColor="#185E7A" />
+                </LinearLayout>
+                <ProgressBar
+                    android:id="@+id/day_progress" style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="6dp"
+                    android:progressTint="#047467"
+                    android:progressBackgroundTint="#DFE5E4"
+                    android:max="100" />
+                <TextView
+                    android:id="@+id/today_empty" style="@style/PlannerBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="На этот день пока нет планов. Нажми «+», чтобы добавить задачу."
+                    android:textSize="15sp"
+                    android:paddingVertical="24dp"
+                    android:lineSpacingExtra="4dp" />
+                <FrameLayout
+                    android:id="@+id/today_timeline"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:visibility="gone" />
+                <LinearLayout
+                    android:id="@+id/today_all"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingVertical="10dp">
+
+</LinearLayout>
+                <ToggleButton
+                    android:id="@+id/nav_overdue" style="@style/DawnButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textOn="Просрочено"
+                    android:textOff="Просрочено"
+                    android:textColor="#AB3C27"
+                    android:gravity="start|center_vertical"
+                    android:textSize="16sp"
+                    android:drawableEnd="@drawable/ico_right"
+                    android:drawableStart="@drawable/ico_flag"
+                    android:drawablePadding="10dp" />
+                <LinearLayout
+                    android:id="@+id/overdue_tasks"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+</LinearLayout>
+            </LinearLayout>
         </LinearLayout>
     </ScrollView>
-    <ToggleButton style="@style/PlannerPrimaryButton" android:id="@+id/add_task" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:minHeight="48dp" android:textOff="@string/add_task" android:textOn="@string/add_task" android:textAllCaps="false" />
     <include layout="@layout/navigation" />
 </LinearLayout>

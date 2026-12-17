@@ -4,6 +4,8 @@ DayVector — личный планировщик с нативным Android-к
 
 **Ранний доступ.** [Скачать APK для Android 9+ ARM64](https://github.com/MisterReds/DayVector/releases/latest) или добавить в Obtainium адрес `https://github.com/MisterReds/DayVector`. На физическом телефоне приёмка ещё не закончена. [План до 1.0](planner/docs/ROADMAP.md).
 
+В [0.5.1](planner/docs/DAWN.md) доступны быстрый ввод и [планирование недели](planner/docs/WEEK.md). Перед обновлением с 0.4 сделайте экспорт задач. Старая версия не откроет обновлённую базу.
+
 ## Сборка
 
 - Rust закреплён в `planner/rust-toolchain.toml`. Проектные зависимости зафиксированы в lock-файлах; при первой сборке может понадобиться их загрузка.
