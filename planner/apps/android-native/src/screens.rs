@@ -101,6 +101,8 @@ enum Action {
     Save,
     AddCheck,
     AddBlock,
+    RepeatOptions(GlobalRef),
+    Repeat(time::Cadence, GlobalRef, GlobalRef),
     Pick(picker::Field),
     CreateSubtask(String),
     InstallMod,
@@ -770,6 +772,16 @@ impl Ui {
         parent_id: Option<String>,
     ) -> Result<()> {
         self.bind(env,a,root,"add_block",Action::AddBlock)?;
+        let options = named_ref(env, a, root, "repeat_options")?;
+        let count = named_ref(env, a, root, "repeat_count")?;
+        self.bind(env, a, root, "repeat_toggle", Action::RepeatOptions(options.clone()))?;
+        for (key, cadence) in [
+            ("repeat_daily", time::Cadence::Daily),
+            ("repeat_weekdays", time::Cadence::Weekdays),
+            ("repeat_weekly", time::Cadence::Weekly),
+        ] {
+            self.bind(env, a, root, key, Action::Repeat(cadence, count.clone(), options.clone()))?;
+        }
         self.bind(env, a, root, "save_task", Action::Save)?;
         self.bind(env, a, root, "discard_card", Action::Discard)?;
         if id.is_some() {
@@ -1103,6 +1115,21 @@ impl Ui {
                             Ok(())=>self.show(env,a,store,Page::Card(card.id.clone()))?,
                             Err(e)=>set_text(env,card.error.as_obj(),&e.to_string())?,
                         }
+                    }
+                }
+                Action::RepeatOptions(panel) => {
+                    let hidden = env.call_method(panel.as_obj(), "getVisibility", "()I", &[])?.i()? != 0;
+                    visible(env, panel.as_obj(), hidden)?;
+                }
+                Action::Repeat(cadence, count, panel) => {
+                    let card = self.card.as_mut().ok_or("No task card")?;
+                    dawn::hide_keyboard(env, a)?;
+                    match card.repeat(env, a, *cadence, count) {
+                        Ok(()) => {
+                            visible(env, panel.as_obj(), false)?;
+                            set_text(env, card.error.as_obj(), "")?;
+                        }
+                        Err(e) => set_text(env, card.error.as_obj(), &e.to_string())?,
                     }
                 }
                 Action::AddBlock => {

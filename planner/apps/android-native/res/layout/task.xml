@@ -253,6 +253,7 @@
                             android:text="мин"
                             android:textSize="12sp" />
                     </LinearLayout>
+                    <include layout="@layout/repeat" />
                     <LinearLayout
                         android:id="@+id/more_blocks"
                         android:layout_width="match_parent"

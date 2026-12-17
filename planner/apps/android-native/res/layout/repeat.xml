@@ -1,0 +1,37 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical">
+    <ToggleButton style="@style/DawnButton" android:id="@+id/repeat_toggle"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textOn="Повторить первый блок" android:textOff="Повторить первый блок"
+        android:textColor="#047467" android:background="?android:attr/selectableItemBackground" />
+    <LinearLayout android:id="@+id/repeat_options" android:orientation="vertical"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:visibility="gone" android:background="@drawable/mist" android:padding="8dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:orientation="horizontal">
+            <TextView style="@style/PlannerBody" android:labelFor="@+id/repeat_count"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:text="Сколько добавить" />
+            <EditText android:id="@id/repeat_count" android:inputType="number"
+                android:layout_width="64dp" android:layout_height="48dp" android:text="3"
+                android:gravity="center" android:maxLength="2" android:selectAllOnFocus="true"
+                android:textColor="@color/planner_text" />
+        </LinearLayout>
+        <LinearLayout android:orientation="horizontal"
+            android:layout_width="match_parent" android:layout_height="wrap_content">
+            <ToggleButton style="@style/DawnButton" android:id="@+id/repeat_daily"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:textOn="Каждый день" android:textOff="Каждый день" />
+            <ToggleButton style="@style/DawnButton" android:id="@+id/repeat_weekdays"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:textOn="По будням" android:textOff="По будням" />
+            <ToggleButton style="@style/DawnButton" android:id="@+id/repeat_weekly"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:textOn="Раз в неделю" android:textOff="Раз в неделю" />
+        </LinearLayout>
+        <TextView style="@style/PlannerBody" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textSize="13sp" android:padding="6dp"
+            android:text="Добавятся интервалы одной задачи. Отметка выполнения общая." />
+    </LinearLayout>
+</LinearLayout>

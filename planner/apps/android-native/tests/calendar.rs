@@ -44,6 +44,30 @@ fn neighboring_calendar_days() -> Result<()> {
             assert_eq!(time::day(d.start_utc() - 1)?.end_utc(), d.start_utc());
             assert_eq!(time::day(d.end_utc())?.start_utc(), d.end_utc());
         }
+        use time::{repeats, Cadence::*};
+        let fri = epoch("2026-12-18 09:15");
+        assert_eq!(
+            repeats(fri, Weekdays, 2, &[epoch("2026-12-21 09:15")])?,
+            ["2026-12-22 09:15", "2026-12-23 09:15"]
+        );
+        assert_eq!(
+            repeats(fri, Weekly, 2, &[])?,
+            ["2026-12-25 09:15", "2027-01-01 09:15"]
+        );
+        assert_eq!(
+            repeats(epoch("2028-02-28 09:00"), Daily, 1, &[])?,
+            ["2028-02-29 09:00"]
+        );
+        assert_eq!(
+            repeats(epoch("2026-03-07 09:00"), Daily, 1, &[])?,
+            ["2026-03-08 09:00"]
+        );
+        if zone == "America/New_York" {
+            assert!(repeats(epoch("2026-03-06 02:30"), Daily, 3, &[]).is_err());
+        }
+        assert!(repeats(fri, Daily, 0, &[]).is_err());
+        assert!(repeats(fri, Daily, 15, &[fri]).is_err());
+        assert!(repeats(epoch("2099-12-31 09:00"), Daily, 1, &[]).is_err());
         assert!(time::now() > 0);
         return Ok(());
     }

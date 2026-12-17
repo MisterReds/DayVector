@@ -133,3 +133,47 @@ pub fn week(at: i64) -> Result<Vec<TimeSpan>> {
     }
     Ok(days)
 }
+
+#[derive(Clone, Copy)]
+pub enum Cadence {
+    Daily,
+    Weekdays,
+    Weekly,
+}
+
+/// Build all rows before touching the form. Keep wall time across DST changes.
+pub fn repeats(
+    first: i64,
+    cadence: Cadence,
+    count: usize,
+    occupied: &[i64],
+) -> Result<Vec<String>> {
+    if count == 0 || count > 15usize.saturating_sub(occupied.len()) {
+        return Err("Укажи число повторов от 1 до 15. Всего доступно 16 блоков.".into());
+    }
+    let clock = clock(first)?;
+    let mut date = day(first)?;
+    let mut rows = Vec::with_capacity(count);
+    while rows.len() < count {
+        let step = if matches!(cadence, Cadence::Weekly) {
+            7
+        } else {
+            1
+        };
+        for _ in 0..step {
+            date = day(date.end_utc())?;
+        }
+        let start = date.start_utc();
+        if matches!(cadence, Cadence::Weekdays) && matches!(local(start)?.tm_wday, 0 | 6) {
+            continue;
+        }
+        let label = format!("{} {clock}", &format(start)?[..10]);
+        let at = parse(&label)
+            .map_err(|_| format!("Время {label} недоступно. Измени начало или число повторов."))?
+            .ok_or("Укажи начало блока.")?;
+        if !occupied.contains(&at) {
+            rows.push(label);
+        }
+    }
+    Ok(rows)
+}

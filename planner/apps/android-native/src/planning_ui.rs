@@ -10,6 +10,38 @@ pub(super) struct Extra {
 }
 
 impl Card {
+    pub(super) fn repeat(
+        &mut self,
+        env: &mut JNIEnv<'_>,
+        a: &JObject<'_>,
+        cadence: time::Cadence,
+        count: &GlobalRef,
+    ) -> Result<()> {
+        let first = time::parse(&text(env, &self.start)?)?.ok_or("Задай начало первого блока.")?;
+        let minutes = text(env, &self.minutes)?;
+        let duration = minutes
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|v| (1..=1440).contains(v))
+            .ok_or("Укажи от 1 до 1440 минут.")?;
+        let n = text(env, count)?
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "Укажи число повторов.")?;
+        let mut occupied = Vec::new();
+        for row in &self.extra {
+            let at = time::parse(&text(env, &row.start)?)?
+                .ok_or("Сначала сохрани или заполни пустой блок.")?;
+            occupied.push(at);
+        }
+        let rows = time::repeats(first, cadence, n, &occupied)?;
+        for start in rows {
+            env.with_local_frame(32, |env| self.extra(env, a, &start, &duration.to_string()))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn extra(
         &mut self,
         env: &mut JNIEnv<'_>,
