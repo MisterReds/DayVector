@@ -48,13 +48,16 @@
             android:paddingHorizontal="13dp"
             android:contentDescription="Настройки" />
     </LinearLayout>
-    <TextView
-        android:id="@+id/today_date" style="@style/PlannerBody"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text=""
-        android:textSize="15sp"
-        android:paddingBottom="12dp" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:id="@+id/today_date" style="@style/PlannerBody"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:textSize="15sp" />
+        <ToggleButton android:id="@+id/calendar_mode" style="@style/DawnButton"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:drawableStart="@drawable/ico_week" android:drawablePadding="6dp"
+            android:textOn="Месяц" android:textOff="Месяц" android:textColor="#047467" />
+    </LinearLayout>
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

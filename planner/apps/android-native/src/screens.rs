@@ -1,3 +1,5 @@
+#[path = "calendar_ui.rs"]
+mod calendar_ui;
 #[path="dawn.rs"]
 mod dawn;
 #[path = "planning_ui.rs"]
@@ -66,6 +68,7 @@ pub enum Page {
     Today,
     Day(i64),
     Week(i64),
+    Month(i64),
     Categories,
     Filtered(bool,String),
     Inbox,
@@ -101,8 +104,9 @@ enum Action {
     Save,
     AddCheck,
     AddBlock,
+    CalendarEvent,
     RepeatOptions(GlobalRef),
-    Repeat(time::Cadence, GlobalRef, GlobalRef),
+    Repeat(planning_ui::Rule, GlobalRef, GlobalRef),
     Pick(picker::Field),
     CreateSubtask(String),
     InstallMod,
@@ -395,6 +399,7 @@ impl Ui {
         let layout = match page {
             Page::Today | Page::Day(_) => "today",
             Page::Week(_) => "week",
+            Page::Month(_) => "month",
             Page::Categories => "collection",
             Page::Filtered(_,_) => "inbox",
             Page::Inbox | Page::Archive | Page::Search(_) | Page::Overdue => "inbox",
@@ -431,7 +436,7 @@ impl Ui {
             } else {
                 for key in ["quick_chips","expand"] {let v=view(env,a,&root,key)?; visible(env,&v,false)?;}
             }
-            if let (Page::Day(at), Page::Card(None)) = (&self.page, &next.page) {
+            if let (Page::Day(at) | Page::Month(at) | Page::Week(at), Page::Card(None)) = (&self.page, &next.page) {
                 let card = next.card.as_mut().ok_or("No task card")?;
                 if card.last_values == card.initial {
                 let label = time::format(*at)?;
@@ -447,20 +452,25 @@ impl Ui {
                 next.bind(env,a,&root,"open_settings",Action::Navigate(Page::Settings))?;
                 next.bind(env,a,&root,"nav_overdue",Action::Navigate(Page::Overdue))?;
             }
-            let at=match &page {Page::Day(t)|Page::Week(t)=>*t,_=>time::now()};
+            let at=match &page {Page::Day(t)|Page::Week(t)|Page::Month(t)=>*t,_=>time::now()};
             next.bind(env,a,&root,"open_week",Action::Navigate(Page::Week(at)))?;
             next.bind(env,a,&root,"add_task",Action::Quick)?;
             next.bind(env,a,&root,"nav_today",Action::Navigate(Page::Today))?;
             next.bind(env,a,&root,"nav_inbox",Action::Navigate(Page::Inbox))?;
-            if main || matches!(page,Page::Week(_)|Page::Categories) {
-                let key=match page {Page::Week(_)=>"open_week",Page::Today|Page::Day(_)=>"nav_today",_=>"nav_inbox"};
+            if main || matches!(page,Page::Week(_)|Page::Month(_)|Page::Categories) {
+                let key=match page {Page::Week(_)|Page::Month(_)=>"open_week",Page::Today|Page::Day(_)=>"nav_today",_=>"nav_inbox"};
                 let selected=view(env,a,&root,key)?;
                 set_bool(env,&selected,"setSelected",true)?;
             }
             if matches!(page, Page::Drafts | Page::Trash | Page::Mods | Page::Sync | Page::Transfer) {
                 next.bind(env, a, &root, "settings_back", Action::Navigate(Page::Settings))?;
             }
-            if let Page::Week(at)=page {
+            if let Page::Month(at)=page {
+                next.bind(env,a,&root,"open_settings",Action::Navigate(Page::Settings))?;
+                next.bind(env,a,&root,"calendar_mode",Action::Navigate(Page::Week(at)))?;
+                next.month(env,a,&root,store,at)?;
+            } else if let Page::Week(at)=page {
+                next.bind(env,a,&root,"calendar_mode",Action::Navigate(Page::Month(at)))?;
                 next.bind(env,a,&root,"open_settings",Action::Navigate(Page::Settings))?;
                 next.week(env,a,&root,store,at)?;
             } else if page==Page::Categories {
@@ -783,13 +793,16 @@ impl Ui {
         parent_id: Option<String>,
     ) -> Result<()> {
         self.bind(env,a,root,"add_block",Action::AddBlock)?;
+        self.bind(env,a,root,"calendar_event",Action::CalendarEvent)?;
         let options = named_ref(env, a, root, "repeat_options")?;
         let count = named_ref(env, a, root, "repeat_count")?;
         self.bind(env, a, root, "repeat_toggle", Action::RepeatOptions(options.clone()))?;
         for (key, cadence) in [
-            ("repeat_daily", time::Cadence::Daily),
-            ("repeat_weekdays", time::Cadence::Weekdays),
-            ("repeat_weekly", time::Cadence::Weekly),
+            ("repeat_daily", planning_ui::Rule::Fixed(time::Cadence::Daily)),
+            ("repeat_weekdays", planning_ui::Rule::Fixed(time::Cadence::Weekdays)),
+            ("repeat_weekly", planning_ui::Rule::Fixed(time::Cadence::Weekly)),
+            ("repeat_days", planning_ui::Rule::Selected),
+            ("repeat_interval", planning_ui::Rule::Interval),
         ] {
             self.bind(env, a, root, key, Action::Repeat(cadence, count.clone(), options.clone()))?;
         }
@@ -1136,12 +1149,21 @@ impl Ui {
                 Action::Repeat(cadence, count, panel) => {
                     let card = self.card.as_mut().ok_or("No task card")?;
                     dawn::hide_keyboard(env, a)?;
-                    match card.repeat(env, a, *cadence, count) {
+                    let result = cadence.read(env, a, panel.as_obj())
+                        .and_then(|rule| card.repeat(env, a, rule, count));
+                    match result {
                         Ok(()) => {
                             visible(env, panel.as_obj(), false)?;
                             set_text(env, card.error.as_obj(), "")?;
                         }
                         Err(e) => set_text(env, card.error.as_obj(), &e.to_string())?,
+                    }
+                }
+                Action::CalendarEvent => {
+                    let card=self.card.as_mut().ok_or("No task card")?;
+                    set_text(env,card.error.as_obj(),"")?;
+                    if let Err(err)=card.calendar_event(env,a,store) {
+                        set_text(env,card.error.as_obj(),&err.to_string())?;
                     }
                 }
                 Action::AddBlock => {

@@ -1,0 +1,39 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:baselineAligned="false">
+    <ToggleButton android:id="@+id/md0" style="@style/DawnButton"
+        android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:layout_marginHorizontal="1dp" android:layout_marginVertical="1dp"
+        android:padding="0dp" android:paddingHorizontal="0dp" android:textSize="15sp"
+        android:background="@drawable/date_bg" android:textColor="@color/date_text" />
+    <ToggleButton android:id="@+id/md1" style="@style/DawnButton"
+        android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:layout_marginHorizontal="1dp" android:layout_marginVertical="1dp"
+        android:padding="0dp" android:paddingHorizontal="0dp" android:textSize="15sp"
+        android:background="@drawable/date_bg" android:textColor="@color/date_text" />
+    <ToggleButton android:id="@+id/md2" style="@style/DawnButton"
+        android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:layout_marginHorizontal="1dp" android:layout_marginVertical="1dp"
+        android:padding="0dp" android:paddingHorizontal="0dp" android:textSize="15sp"
+        android:background="@drawable/date_bg" android:textColor="@color/date_text" />
+    <ToggleButton android:id="@+id/md3" style="@style/DawnButton"
+        android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:layout_marginHorizontal="1dp" android:layout_marginVertical="1dp"
+        android:padding="0dp" android:paddingHorizontal="0dp" android:textSize="15sp"
+        android:background="@drawable/date_bg" android:textColor="@color/date_text" />
+    <ToggleButton android:id="@+id/md4" style="@style/DawnButton"
+        android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:layout_marginHorizontal="1dp" android:layout_marginVertical="1dp"
+        android:padding="0dp" android:paddingHorizontal="0dp" android:textSize="15sp"
+        android:background="@drawable/date_bg" android:textColor="@color/date_text" />
+    <ToggleButton android:id="@+id/md5" style="@style/DawnButton"
+        android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:layout_marginHorizontal="1dp" android:layout_marginVertical="1dp"
+        android:padding="0dp" android:paddingHorizontal="0dp" android:textSize="15sp"
+        android:background="@drawable/date_bg" android:textColor="@color/date_text" />
+    <ToggleButton android:id="@+id/md6" style="@style/DawnButton"
+        android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:layout_marginHorizontal="1dp" android:layout_marginVertical="1dp"
+        android:padding="0dp" android:paddingHorizontal="0dp" android:textSize="15sp"
+        android:background="@drawable/date_bg" android:textColor="@color/date_text" />
+</LinearLayout>

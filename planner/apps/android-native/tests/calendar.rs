@@ -68,6 +68,44 @@ fn neighboring_calendar_days() -> Result<()> {
         assert!(repeats(fri, Daily, 0, &[]).is_err());
         assert!(repeats(fri, Daily, 15, &[fri]).is_err());
         assert!(repeats(epoch("2099-12-31 09:00"), Daily, 1, &[]).is_err());
+        let mwf = Days([true, false, true, false, true, false, false]);
+        assert_eq!(
+            repeats(fri, mwf, 3, &[])?,
+            ["2026-12-21 09:15", "2026-12-23 09:15", "2026-12-25 09:15"]
+        );
+        assert_eq!(
+            repeats(
+                fri,
+                Days([false, false, false, false, false, false, true]),
+                1,
+                &[]
+            )?,
+            ["2026-12-20 09:15"]
+        );
+        assert_eq!(
+            repeats(epoch("2026-03-07 11:20"), Interval(2), 2, &[])?,
+            ["2026-03-09 11:20", "2026-03-11 11:20"]
+        );
+        assert!(repeats(fri, Days([false; 7]), 2, &[]).is_err());
+        assert!(repeats(fri, Interval(0), 2, &[]).is_err());
+        assert!(repeats(fri, Interval(91), 2, &[]).is_err());
+        let feb = time::month(epoch("2028-02-29 15:00"))?;
+        assert_eq!(feb.title, "Февраль 2028");
+        assert_eq!((feb.offset, feb.days.len()), (1, 29));
+        let jan = time::month(epoch("2028-01-31 00:00"))?;
+        assert_eq!(jan.next, Some(epoch("2028-02-29 00:00")));
+        assert_eq!(jan.previous, Some(epoch("2027-12-31 00:00")));
+        let march = time::month(epoch("2026-03-31 00:00"))?;
+        assert_eq!(march.previous, Some(epoch("2026-02-28 00:00")));
+        assert_eq!(march.next, Some(epoch("2026-04-30 00:00")));
+        assert_eq!(march.offset, 6);
+        assert_eq!(march.days.len(), 31);
+        assert!(march
+            .days
+            .windows(2)
+            .all(|w| w[0].end_utc() == w[1].start_utc()));
+        assert!(time::month(epoch("2000-01-01 00:00"))?.previous.is_none());
+        assert!(time::month(epoch("2099-12-01 00:00"))?.next.is_none());
         assert!(time::now() > 0);
         return Ok(());
     }
@@ -80,4 +118,16 @@ fn neighboring_calendar_days() -> Result<()> {
         assert!(status.success(), "calendar test failed for {zone}");
     }
     Ok(())
+}
+
+#[test]
+fn calendar_event_uses_first_interval_then_deadline() {
+    let block = planner_domain::TimeSpan::new(100, 2800).unwrap();
+    assert_eq!(
+        time::event_times(Some(block), Some(80)).unwrap(),
+        (100000, 2800000)
+    );
+    assert_eq!(time::event_times(None, Some(80)).unwrap(), (80000, 1880000));
+    assert!(time::event_times(None, None).is_err());
+    assert!(time::event_times(None, Some(i64::MAX)).is_err());
 }

@@ -2,6 +2,44 @@ use super::*;
 use planner_local_store::{Labels, PlanningEdit};
 use std::collections::{BTreeMap, HashMap};
 
+pub(super) enum Rule {
+    Fixed(time::Cadence),
+    Selected,
+    Interval,
+}
+
+impl Rule {
+    pub(super) fn read(
+        &self,
+        env: &mut JNIEnv<'_>,
+        a: &JObject<'_>,
+        panel: &JObject<'_>,
+    ) -> Result<time::Cadence> {
+        Ok(match self {
+            Self::Fixed(rule) => *rule,
+            Self::Selected => {
+                let mut mask = [false; 7];
+                for (i, flag) in mask.iter_mut().enumerate() {
+                    *flag = env.with_local_frame(14, |env| -> Result<bool> {
+                        let button = named_ref(env, a, panel, &format!("rday{i}"))?;
+                        checked(env, &button)
+                    })?;
+                }
+                time::Cadence::Days(mask)
+            }
+            Self::Interval => {
+                let field = named_ref(env, a, panel, "interval_days")?;
+                time::Cadence::Interval(
+                    text(env, &field)?
+                        .trim()
+                        .parse()
+                        .map_err(|_| "Укажи интервал в днях.")?,
+                )
+            }
+        })
+    }
+}
+
 pub(super) struct Extra {
     pub separate: bool,
     pub start: GlobalRef,

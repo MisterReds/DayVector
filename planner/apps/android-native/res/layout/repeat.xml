@@ -34,6 +34,54 @@
                 android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
                 android:textOn="Раз в неделю" android:textOff="Раз в неделю" />
         </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <ToggleButton android:id="@+id/rday0" style="@style/DawnButton"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp"
+                android:paddingHorizontal="0dp" android:textOn="Пн" android:textOff="Пн"
+                android:background="@drawable/repeat_day" android:textColor="@color/repeat_text" />
+            <ToggleButton android:id="@+id/rday1" style="@style/DawnButton"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp"
+                android:paddingHorizontal="0dp" android:textOn="Вт" android:textOff="Вт"
+                android:background="@drawable/repeat_day" android:textColor="@color/repeat_text" />
+            <ToggleButton android:id="@+id/rday2" style="@style/DawnButton"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp"
+                android:paddingHorizontal="0dp" android:textOn="Ср" android:textOff="Ср"
+                android:background="@drawable/repeat_day" android:textColor="@color/repeat_text" />
+            <ToggleButton android:id="@+id/rday3" style="@style/DawnButton"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp"
+                android:paddingHorizontal="0dp" android:textOn="Чт" android:textOff="Чт"
+                android:background="@drawable/repeat_day" android:textColor="@color/repeat_text" />
+            <ToggleButton android:id="@+id/rday4" style="@style/DawnButton"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp"
+                android:paddingHorizontal="0dp" android:textOn="Пт" android:textOff="Пт"
+                android:background="@drawable/repeat_day" android:textColor="@color/repeat_text" />
+            <ToggleButton android:id="@+id/rday5" style="@style/DawnButton"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp"
+                android:paddingHorizontal="0dp" android:textOn="Сб" android:textOff="Сб"
+                android:background="@drawable/repeat_day" android:textColor="@color/repeat_text" />
+            <ToggleButton android:id="@+id/rday6" style="@style/DawnButton"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp"
+                android:paddingHorizontal="0dp" android:textOn="Вс" android:textOff="Вс"
+                android:background="@drawable/repeat_day" android:textColor="@color/repeat_text" />
+        </LinearLayout>
+        <ToggleButton android:id="@+id/repeat_days" style="@style/DawnButton"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textOn="Добавить в выбранные дни" android:textOff="Добавить в выбранные дни"
+            android:textColor="#047467" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:orientation="horizontal">
+            <TextView style="@style/PlannerBody" android:labelFor="@+id/interval_days"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:text="Интервал в днях" android:textSize="14sp" />
+            <EditText android:id="@id/interval_days" android:inputType="number"
+                android:layout_width="54dp" android:layout_height="48dp" android:text="2"
+                android:gravity="center" android:maxLength="2" android:selectAllOnFocus="true"
+                android:textColor="@color/planner_text" />
+            <ToggleButton android:id="@+id/repeat_interval" style="@style/DawnButton"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:textOn="Добавить" android:textOff="Добавить" android:textColor="#047467" />
+        </LinearLayout>
         <TextView style="@style/PlannerBody" android:layout_width="match_parent"
             android:layout_height="wrap_content" android:textSize="13sp" android:padding="6dp"
             android:text="Сними галочку для общей отметки выполнения. Срок останется у исходной задачи." />

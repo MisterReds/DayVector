@@ -1,0 +1,105 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:paddingHorizontal="20dp"
+    android:paddingTop="14dp"
+    android:background="@color/planner_surface">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <TextView
+            android:id="@+id/day_title" style="@style/PlannerBody"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:text="Месяц"
+            android:textSize="29sp"
+            android:layout_weight="1"
+            android:textStyle="bold"
+            android:textColor="@color/planner_text"
+            android:letterSpacing="-0.035" />
+        <ToggleButton
+            android:id="@+id/day_prev" style="@style/DawnButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:textOn=""
+            android:textOff=""
+            android:drawableStart="@drawable/ico_left"
+            android:paddingHorizontal="13dp"
+            android:contentDescription="Предыдущий месяц" />
+        <ToggleButton
+            android:id="@+id/day_next" style="@style/DawnButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:textOn=""
+            android:textOff=""
+            android:drawableStart="@drawable/ico_right"
+            android:paddingHorizontal="13dp"
+            android:contentDescription="Следующий месяц" />
+        <ToggleButton
+            android:id="@+id/open_settings" style="@style/DawnButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:textOn=""
+            android:textOff=""
+            android:drawableStart="@drawable/ico_settings"
+            android:paddingHorizontal="13dp"
+            android:contentDescription="Настройки" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:id="@+id/today_date" style="@style/PlannerBody"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:textSize="15sp" />
+        <ToggleButton android:id="@+id/calendar_mode" style="@style/DawnButton"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:drawableStart="@drawable/ico_week" android:drawablePadding="6dp"
+            android:textOn="Неделя" android:textOff="Неделя" android:textColor="#047467" />
+    </LinearLayout>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:scrollbars="none">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <TextView style="@style/PlannerBody" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="32dp" android:gravity="center"
+                    android:textSize="13sp" android:text="Пн" />
+                <TextView style="@style/PlannerBody" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="32dp" android:gravity="center"
+                    android:textSize="13sp" android:text="Вт" />
+                <TextView style="@style/PlannerBody" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="32dp" android:gravity="center"
+                    android:textSize="13sp" android:text="Ср" />
+                <TextView style="@style/PlannerBody" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="32dp" android:gravity="center"
+                    android:textSize="13sp" android:text="Чт" />
+                <TextView style="@style/PlannerBody" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="32dp" android:gravity="center"
+                    android:textSize="13sp" android:text="Пт" />
+                <TextView style="@style/PlannerBody" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="32dp" android:gravity="center"
+                    android:textSize="13sp" android:text="Сб" />
+                <TextView style="@style/PlannerBody" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="32dp" android:gravity="center"
+                    android:textSize="13sp" android:text="Вс" />
+            </LinearLayout>
+            <LinearLayout android:id="@+id/month_grid" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" />
+            <ToggleButton android:id="@+id/month_day" style="@style/DawnButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="12dp" android:gravity="start|center_vertical"
+                android:textSize="15sp" android:textStyle="bold" android:textColor="@color/planner_text"
+                android:drawableEnd="@drawable/chevron" android:background="@drawable/mist"
+                android:paddingHorizontal="12dp" />
+            <LinearLayout android:id="@+id/month_tasks" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" />
+            <ToggleButton android:id="@+id/month_today" style="@style/DawnButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textColor="#047467" android:textOn="К сегодняшнему дню" android:textOff="К сегодняшнему дню" />
+        </LinearLayout>
+    </ScrollView>
+    <include layout="@layout/navigation" />
+</LinearLayout>
