@@ -1,0 +1,431 @@
+use super::*;
+use crate::voice::{self, LIMIT, RATE};
+use jni::JavaVM;
+use std::{
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
+
+const MIC: &str = "Микрофон недоступен. Проверьте доступ в настройках Android.";
+const CANCEL: &str = "Запись отменена.";
+static ACCESS_VOICE: Mutex<()> = Mutex::new(());
+
+#[derive(Default, Clone)]
+pub(super) struct Voice {
+    pub(super) dir: PathBuf,
+    setup: bool,
+    job: Option<Rc<Worker>>,
+    title: String,
+    decoding: Option<Instant>,
+}
+struct Worker {
+    events: Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    finish: Arc<AtomicBool>,
+    recording: bool,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+enum Event {
+    Progress(String),
+    Decoding,
+    Done(R<Option<String>>),
+}
+
+impl Ui {
+    pub(crate) fn stop_voice(&self) {
+        if let Some(job) = &self.chat.voice.job {
+            if job.recording && self.chat.voice.decoding.is_none() {
+                job.cancel.store(true, Ordering::Release);
+            }
+        }
+    }
+}
+
+fn permitted(env: &mut JNIEnv, a: &JObject) -> Result<bool> {
+    let name = env.new_string("android.permission.RECORD_AUDIO")?;
+    if env
+        .call_method(
+            a,
+            "checkSelfPermission",
+            "(Ljava/lang/String;)I",
+            &[JValue::Object(&name)],
+        )?
+        .i()?
+        == 0
+    {
+        return Ok(true);
+    }
+    let list = env.new_object_array(1, "java/lang/String", &name)?;
+    env.call_method(
+        a,
+        "requestPermissions",
+        "([Ljava/lang/String;I)V",
+        &[JValue::Object(&list), JValue::Int(83)],
+    )?;
+    Ok(false)
+}
+
+impl Voice {
+    pub(super) fn open(&self) -> bool {
+        self.setup || self.job.is_some()
+    }
+    pub(super) fn render(
+        &self,
+        env: &mut JNIEnv,
+        a: &JObject,
+        root: &JObject,
+        settings: bool,
+    ) -> Result<()> {
+        let forget = view(env, a, root, "chat_forget_voice")?;
+        visible(env, &forget, settings && self.dir.is_dir())?;
+        let strip = view(env, a, root, "voice_box")?;
+        visible(env, &strip, self.open())?;
+        if !self.open() {
+            return Ok(());
+        }
+        let recording = self.job.as_ref().is_some_and(|j| j.recording) && self.decoding.is_none();
+        let done = view(env, a, root, "voice_done")?;
+        visible(env, &done, self.setup || recording)?;
+        button_text(
+            env,
+            &done,
+            if self.setup {
+                "Скачать · 26 МБ"
+            } else {
+                "В текст"
+            },
+        )?;
+        dawn::field(env, a, root, "voice_title", &self.title)?;
+        dawn::field(
+            env,
+            a,
+            root,
+            "voice_info",
+            if self.setup {
+                "Whisper Tiny с Hugging Face распознаёт русскую речь на телефоне. Аудио останется здесь. Текст можно проверить перед отправкой."
+            } else if recording {
+                "Идёт запись · до 30 секунд"
+            } else if self.decoding.is_some() {
+                "Текст появится в поле сообщения"
+            } else {
+                "После загрузки нажмите микрофон"
+            },
+        )
+    }
+
+    pub(super) fn command(
+        &mut self,
+        env: &mut JNIEnv,
+        a: &JObject,
+        c: Command,
+        status: &mut String,
+    ) -> Result<()> {
+        use Command::*;
+        match c {
+            VoiceCancel | Back => {
+                self.job = None;
+                self.setup = false;
+                status.clear();
+            }
+            VoiceDone if self.setup => {
+                self.setup = false;
+                self.start(None, status);
+            }
+            VoiceDone => {
+                if let Some(job) = &self.job {
+                    job.finish.store(true, Ordering::Release)
+                }
+            }
+            ForgetVoice if !self.open() => {
+                *status = if let Ok(_guard) = ACCESS_VOICE.try_lock() {
+                    if std::fs::remove_dir_all(&self.dir).is_ok() {
+                        "Модель удалена с телефона."
+                    } else {
+                        "Не удалось удалить модель."
+                    }
+                } else {
+                    "Операция ещё завершается. Повторите чуть позже."
+                }
+                .into();
+            }
+            Mic if !self.open() => {
+                dawn::hide_keyboard(env, a)?;
+                status.clear();
+                if !voice::installed(&self.dir) {
+                    self.setup = true;
+                    self.title = "Голосовой ввод".into();
+                } else {
+                    match permitted(env, a) {
+                        Ok(true) => self.start(Some(env.get_java_vm()?), status),
+                        Ok(false) => {
+                            *status = "После разрешения нажмите микрофон ещё раз. Доступ можно изменить в настройках Android.".into()
+                        }
+                        Err(_) => {
+                            let _ = env.exception_clear();
+                            *status = MIC.into();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, vm: Option<JavaVM>, status: &mut String) {
+        let recording = vm.is_some();
+        let (tx, events) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let finish = Arc::new(AtomicBool::new(false));
+        let job = Worker {
+            events,
+            recording,
+            cancel: cancel.clone(),
+            finish: finish.clone(),
+        };
+        let dir = self.dir.clone();
+        self.decoding = None;
+        self.title = if recording {
+            "Включаю микрофон…"
+        } else {
+            "Загружаю Whisper · 0%"
+        }
+        .into();
+        let run = move || {
+            let cancelled = || cancel.load(Ordering::Acquire);
+            let work = || -> R<Option<String>> {
+                let _guard = ACCESS_VOICE
+                    .try_lock()
+                    .map_err(|_| "Предыдущая операция завершается. Попробуйте ещё раз.")?;
+                if cancelled() {
+                    return Err(CANCEL);
+                }
+                if let Some(vm) = vm {
+                    let samples = record(&vm, &tx, &cancel, &finish)?;
+                    if cancelled() {
+                        return Err(CANCEL);
+                    }
+                    let _ = tx.send(Event::Decoding);
+                    voice::transcribe(&dir, &samples, cancelled).map(Some)
+                } else {
+                    let percent = std::cell::Cell::new(0);
+                    voice::download(&dir, |n| {
+                        if percent.replace(n) != n {
+                            let _ = tx.send(Event::Progress(format!("Загружаю Whisper · {n}%")));
+                        }
+                        !cancelled()
+                    })?;
+                    Ok(None)
+                }
+            };
+            let _ = tx.send(Event::Done(work()));
+        };
+        if thread::Builder::new()
+            .name("dictation".into())
+            .stack_size(6 * 1024 * 1024)
+            .spawn(run)
+            .is_ok()
+        {
+            self.job = Some(Rc::new(job));
+        } else {
+            *status = "Не удалось запустить голосовой ввод.".into()
+        }
+    }
+
+    pub(super) fn poll(
+        &mut self,
+        env: &mut JNIEnv,
+        a: &JObject,
+        root: &JObject,
+        status: &mut String,
+        text: &mut String,
+    ) -> Result<bool> {
+        let Some(job) = &self.job else {
+            return Ok(false);
+        };
+        let mut progress = false;
+        let mut redraw = false;
+        loop {
+            let event = if job.cancel.load(Ordering::Acquire) {
+                Event::Done(Err(CANCEL))
+            } else {
+                match job.events.try_recv() {
+                    Ok(event) => event,
+                    Err(TryRecvError::Disconnected) => Event::Done(Err("Голосовой ввод прерван.")),
+                    Err(TryRecvError::Empty) => break,
+                }
+            };
+            match event {
+                Event::Progress(label) => {
+                    self.title = label;
+                    progress = true;
+                }
+                Event::Decoding => {
+                    self.decoding = Some(Instant::now());
+                    self.title = "Распознаю на телефоне…".into();
+                    redraw = true;
+                }
+                Event::Done(result) => {
+                    self.job = None;
+                    *status = match result {
+                        Ok(Some(words)) => {
+                            if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                                text.push(' ')
+                            }
+                            text.push_str(&words);
+                            "Проверьте текст перед отправкой."
+                        }
+                        Ok(None) => "Whisper готов. Нажмите микрофон для записи.",
+                        Err(msg) => msg,
+                    }
+                    .into();
+                    return Ok(true);
+                }
+            }
+        }
+        if let Some(start) = self.decoding {
+            let elapsed = start.elapsed().as_secs();
+            if elapsed > 0 {
+                let label = format!("Распознаю · {}:{:02}", elapsed / 60, elapsed % 60);
+                if self.title != label {
+                    self.title = label;
+                    progress = true;
+                }
+            }
+        }
+        if progress && !redraw {
+            dawn::field(env, a, root, "voice_title", &self.title)?
+        }
+        Ok(redraw)
+    }
+}
+
+// Direct calls to framework AudioRecord. Nonblocking reads let pause/cancel
+// release the microphone even on a stalled audio route.
+fn record(
+    vm: &JavaVM,
+    tx: &mpsc::Sender<Event>,
+    cancel: &AtomicBool,
+    finish: &AtomicBool,
+) -> R<Zeroizing<Vec<i16>>> {
+    let mut env = vm.attach_current_thread().map_err(|_| MIC)?;
+    let env = &mut *env;
+    let mut capture = || -> jni::errors::Result<_> {
+        const CLASS: &str = "android/media/AudioRecord";
+        let args = [JValue::Int(RATE as i32), JValue::Int(16), JValue::Int(2)]; // mono, PCM 16 bit
+        let min = env
+            .call_static_method(CLASS, "getMinBufferSize", "(III)I", &args)?
+            .i()?;
+        if min <= 0 {
+            return Err(jni::errors::Error::NullPtr("unsupported microphone"));
+        }
+        let mic = env.new_object(
+            CLASS,
+            "(IIIII)V",
+            &[
+                JValue::Int(1),
+                args[0],
+                args[1],
+                args[2],
+                JValue::Int(min.max(12800)),
+            ],
+        )?;
+        let result = read_pcm(env, &mic, tx, cancel, finish);
+        if env.exception_check()? {
+            env.exception_clear()?;
+        }
+        let _ = env.call_method(&mic, "stop", "()V", &[]);
+        if env.exception_check()? {
+            env.exception_clear()?;
+        }
+        env.call_method(&mic, "release", "()V", &[])?;
+        result
+    };
+    let result = capture();
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    result.map_err(|_| MIC)?
+}
+
+fn read_pcm(
+    env: &mut JNIEnv,
+    mic: &JObject,
+    tx: &mpsc::Sender<Event>,
+    cancel: &AtomicBool,
+    finish: &AtomicBool,
+) -> jni::errors::Result<R<Zeroizing<Vec<i16>>>> {
+    let mut pcm = Zeroizing::new(Vec::with_capacity(LIMIT));
+    let buf = env.new_short_array(1600)?;
+    if cancel.load(Ordering::Acquire) {
+        return Ok(Err(CANCEL));
+    }
+    env.call_method(mic, "startRecording", "()V", &[])?;
+    if env.call_method(mic, "getRecordingState", "()I", &[])?.i()? != 3 {
+        return Ok(Err(MIC));
+    }
+    let start = Instant::now();
+    let mut last = start;
+    let mut wave = String::new();
+    let mut peak = 0;
+    let mut data_at = start;
+    while pcm.len() < LIMIT && start.elapsed() < Duration::from_secs(30) {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(Err(CANCEL));
+        }
+        if finish.load(Ordering::Acquire) {
+            break;
+        }
+        let n = env
+            .call_method(
+                mic,
+                "read",
+                "([SIII)I",
+                &[
+                    JValue::Object(&buf),
+                    JValue::Int(0),
+                    JValue::Int(1600),
+                    JValue::Int(1),
+                ],
+            )?
+            .i()?;
+        if n < 0 || data_at.elapsed() > Duration::from_secs(3) {
+            return Ok(Err(MIC));
+        }
+        if n == 0 {
+            thread::sleep(Duration::from_millis(15));
+            continue;
+        }
+        data_at = Instant::now();
+        let offset = pcm.len();
+        pcm.resize((offset + n as usize).min(LIMIT), 0);
+        env.get_short_array_region(&buf, 0, &mut pcm[offset..])?;
+        for s in &pcm[offset..] {
+            peak = peak.max(s.unsigned_abs())
+        }
+        if last.elapsed() >= Duration::from_millis(125) {
+            if wave.chars().count() >= 11 {
+                wave.remove(0);
+            }
+            let level = peak.max(1).ilog2().saturating_sub(7).min(7) as usize;
+            wave.push(['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][level]);
+            let wave = wave
+                .chars()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let _ = tx.send(Event::Progress(format!(
+                "0:{:02} / 0:30    {wave}",
+                start.elapsed().as_secs()
+            )));
+            last = Instant::now();
+            peak = 0;
+        }
+    }
+    Ok(Ok(pcm))
+}

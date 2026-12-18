@@ -17,6 +17,9 @@ planner-mod-contract = { path = "../../crates/mod-contract" }
 dayvector-sync-client = { path = "../sync-client" }
 
 [dependencies]
+candle-core = "=0.9.1"
+candle-nn = "=0.9.1"
+candle-transformers = "=0.9.1"
 reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
 uuid = { version = "=1.18.1", features = ["v4"] }
 ring = "=0.17.14"

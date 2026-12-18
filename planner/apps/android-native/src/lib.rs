@@ -21,3 +21,6 @@ mod conversation;
 mod proposal;
 #[cfg(any(target_os = "android", test))]
 mod document;
+
+#[cfg(any(target_os = "android", test))]
+mod voice;

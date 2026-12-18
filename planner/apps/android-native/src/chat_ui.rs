@@ -1,5 +1,7 @@
 #[path = "plan_ui.rs"]
 mod plan_ui;
+#[path = "voice_ui.rs"]
+mod voice_ui;
 use super::super::chat_file;
 use super::{super::sync_credentials::Sealed, *};
 use crate::chat::{self, Pending, Profile};
@@ -20,6 +22,10 @@ const STORAGE: &str = "Не удалось открыть сессию в Androi
 type R<T> = std::result::Result<T, &'static str>;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
+    Mic,
+    VoiceCancel,
+    VoiceDone,
+    ForgetVoice,
     Files,
     Unfile,
     Reject,
@@ -119,6 +125,7 @@ impl Drop for Job {
 #[derive(Default, Clone)]
 pub(super) struct Assistant {
     pub(super) day: Option<i64>,
+    voice: voice_ui::Voice,
     job: Option<Rc<Job>>,
     reader: Option<Rc<chat_file::Reader>>,
     proposal: Option<Proposal>,
@@ -382,7 +389,9 @@ impl Views {
     fn render(&self, env: &mut JNIEnv, a: &JObject, s: &Assistant) -> Result<()> {
         use Command::*;
         let root = self.root.as_obj();
-        let busy = s.job.is_some();
+        let busy = s.job.is_some() || s.voice.open();
+        s.voice
+            .render(env, a, root, self.panel == Panel::Settings)?;
         let login = s.job.as_ref().is_some_and(|j| j.command == Login);
         let ready = !s.models.is_empty() && s.active;
         let empty = s.history.is_empty() && s.pending.is_none();
@@ -419,7 +428,10 @@ impl Views {
             ("chat_logout", settings && s.active),
             ("chat_action", !action.is_empty()),
             ("chat_status", !s.status.is_empty()),
-            ("chat_composer", feed && s.active && !login),
+            (
+                "chat_composer",
+                feed && s.active && !login && !s.voice.open(),
+            ),
             ("chat_attached", !s.draft.items.is_empty()),
         ] {
             let v = view(env, a, root, id)?;
@@ -459,6 +471,7 @@ impl Views {
         for (id, enabled) in [
             ("chat_send", ready && !busy && s.reader.is_none()),
             ("chat_add", !busy),
+            ("chat_mic", !busy && s.reader.is_none()),
             ("chat_model", feed && ready && !busy),
         ] {
             let v = view(env, a, root, id)?;
@@ -626,7 +639,12 @@ impl Ui {
         root: &JObject,
     ) -> Result<()> {
         use Command::*;
+        self.chat.voice.dir = self.private_dir.join("whisper-tiny");
         for (id, c) in [
+            ("chat_mic", Mic),
+            ("voice_cancel", VoiceCancel),
+            ("voice_done", VoiceDone),
+            ("chat_forget_voice", ForgetVoice),
             ("chat_files", Files),
             ("chat_unfile", Unfile),
             ("chat_reject", Reject),
@@ -794,6 +812,12 @@ impl Ui {
         let s = &mut self.chat;
         let path = self.private_dir.join("assistant.sealed");
         v.capture(env, s)?;
+        if s.voice.open() || matches!(c, Mic | VoiceCancel | VoiceDone | ForgetVoice) {
+            if s.job.is_none() && s.reader.is_none() {
+                s.voice.command(env, a, c, &mut s.status)?;
+            }
+            return v.render(env, a, s);
+        }
         if c == Back {
             if v.panel != Panel::Feed {
                 return self.panel(env, a, store, Panel::Feed);
@@ -988,7 +1012,7 @@ impl Ui {
             Login => {
                 s.begin(env, a, path, Login, String::new());
             }
-            Back => {}
+            Back | Mic | VoiceCancel | VoiceDone | ForgetVoice => {}
         }
         v.render(env, a, s)
     }
@@ -1003,6 +1027,14 @@ impl Ui {
             v.position(env)?;
         }
         let s = &mut self.chat;
+        if let Some(v) = views {
+            if s.voice
+                .poll(env, a, v.root.as_obj(), &mut s.status, &mut s.draft.text)?
+            {
+                v.replace(env, s)?;
+                v.render(env, a, s)?;
+            }
+        }
         if let Some(result) = s.reader.as_ref().and_then(|r| r.poll()) {
             s.reader = None;
             match result {
