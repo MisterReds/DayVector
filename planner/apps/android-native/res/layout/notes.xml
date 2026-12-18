@@ -1,0 +1,105 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:paddingHorizontal="20dp"
+    android:paddingTop="14dp"
+    android:background="@color/planner_surface">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <TextView
+            android:id="@+id/list_title" style="@style/PlannerBody"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:text="База знаний"
+            android:textSize="26sp"
+            android:layout_weight="1"
+            android:textStyle="bold"
+            android:textColor="@color/planner_text"
+            android:letterSpacing="-0.035" />
+        <ToggleButton
+            android:id="@+id/show_search" style="@style/DawnButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:textOn=""
+            android:textOff=""
+            android:drawableStart="@drawable/ico_search"
+            android:paddingHorizontal="13dp"
+            android:contentDescription="Поиск" />
+        <ToggleButton
+            android:id="@+id/open_settings" style="@style/DawnButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:textOn=""
+            android:textOff=""
+            android:drawableStart="@drawable/ico_settings"
+            android:paddingHorizontal="13dp"
+            android:contentDescription="Настройки" />
+    </LinearLayout>
+    <LinearLayout
+        android:id="@+id/search_bar"
+        android:visibility="gone"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+        <EditText
+            android:id="@+id/search_text"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:hint="Название или текст"
+            android:singleLine="true"
+            android:inputType="text"
+            android:imeOptions="actionDone" />
+        <ToggleButton
+            android:id="@+id/search_go" style="@style/PlannerSecondaryButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="48dp"
+            android:minHeight="48dp"
+            android:textOn="Найти"
+            android:textOff="Найти"
+            android:textAllCaps="false" />
+    </LinearLayout>
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:background="@drawable/mist"
+        android:layout_marginVertical="10dp">
+        <ToggleButton
+            android:id="@+id/notes_all" style="@style/DawnButton"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:textOn="Все" android:textOff="Все" android:textSize="15sp" />
+        <ToggleButton
+            android:id="@+id/notes_ai" style="@style/DawnButton"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:textOn="Для ИИ" android:textOff="Для ИИ" android:textSize="15sp" />
+        <ToggleButton
+            android:id="@+id/notes_archive" style="@style/DawnButton"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:textOn="Архив" android:textOff="Архив" android:textSize="15sp" />
+    </LinearLayout>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:scrollbars="none">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <ToggleButton android:id="@+id/resume_note" style="@style/DawnButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textOn="Продолжить черновик" android:textOff="Продолжить черновик"
+                android:background="@drawable/peach" android:drawableEnd="@drawable/chevron"
+                android:paddingHorizontal="14dp" android:layout_marginVertical="6dp" />
+            <TextView android:id="@+id/note_hint" style="@style/PlannerBody"
+                android:paddingVertical="12dp" android:lineSpacingExtra="4dp" android:textSize="15sp" />
+            <LinearLayout android:id="@+id/notes_list" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" />
+        </LinearLayout>
+    </ScrollView>
+    <include layout="@layout/navigation" />
+</LinearLayout>

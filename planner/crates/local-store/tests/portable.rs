@@ -84,6 +84,7 @@ fn json_roundtrip_reopen_preserves_hierarchy_all_blocks_and_disabled_mod_not_syn
     assert!(s.contains("Подготовить смету"));
     let p = PortableImport::preview(&archive).unwrap();
     let expected = PortableCounts {
+        knowledge: 0,
         tasks: 2,
         children: 1,
         blocks: 3,

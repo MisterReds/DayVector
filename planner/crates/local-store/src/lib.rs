@@ -1,3 +1,5 @@
+mod knowledge;
+pub use knowledge::{Entry,EntryText,EntryFilter};
 mod planning;
 pub use planning::{Labels, PlanningEdit};
 mod editor;
@@ -45,7 +47,7 @@ impl Store {
         ];
         let Some(pending) = MIGRATIONS
             .get(version.min(5) as usize..)
-            .filter(|_| version <= 18)
+            .filter(|_| version <= 19)
         else {
             return Err(format!("Неподдерживаемая версия базы данных ({version}).").into());
         };
@@ -95,6 +97,7 @@ impl Store {
                 project TEXT NOT NULL, tags TEXT NOT NULL) STRICT;
                 PRAGMA user_version=18;")?;
         }
+        if version < 19 { tx.execute_batch(include_str!("migration_019_knowledge.sql"))?; }
         tx.commit()?;
         Ok(Self(db))
     }

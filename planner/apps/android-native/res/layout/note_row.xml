@@ -1,0 +1,15 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:paddingVertical="9dp">
+    <TextView android:id="@+id/note_label" style="@style/PlannerBody"
+        android:textSize="13sp" android:textStyle="bold" android:paddingHorizontal="6dp" />
+    <ToggleButton android:id="@+id/note_open" style="@style/DawnButton"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="start|center_vertical" android:textStyle="bold" android:textSize="19sp"
+        android:textColor="@color/planner_text" android:drawableEnd="@drawable/chevron"
+        android:singleLine="false" android:maxLines="3" android:ellipsize="end" />
+    <TextView android:id="@+id/note_excerpt" style="@style/PlannerBody"
+        android:maxLines="2" android:ellipsize="end" android:textSize="15sp"
+        android:paddingHorizontal="6dp" android:paddingBottom="14dp" />
+    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#DFE5E4" />
+</LinearLayout>

@@ -2,12 +2,12 @@
     <ToggleButton android:id="@+id/settings_back" style="@style/PlannerTabButton"
         android:layout_width="wrap_content" android:layout_height="wrap_content" android:minHeight="48dp"
         android:textOff="‹  Настройки" android:textOn="‹  Настройки" android:textAllCaps="false" />
-    <TextView style="@style/PlannerTitle" android:text="Перенос задач" />
+    <TextView style="@style/PlannerTitle" android:text="Перенос данных" />
     <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
             android:orientation="vertical">
             <TextView style="@style/PlannerBody"
-                android:text="Сохрани копию задач или, чтобы восстановить, открой «Файлы → Загрузки». Поделись архивом .json или списком .txt с DayVector. Интернет не нужен." />
+                android:text="Сохрани копию задач и базы знаний или, чтобы восстановить, открой «Файлы → Загрузки». Поделись архивом .json или списком .txt с DayVector. Интернет не нужен." />
             <TextView android:id="@+id/transfer_status" style="@style/PlannerBody" android:accessibilityLiveRegion="polite" />
             <ToggleButton android:id="@+id/transfer_export_preview" style="@style/PlannerSecondaryButton"
                 android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
@@ -17,7 +17,7 @@
                 android:textOff="Сохранить в Загрузки" android:textOn="Сохранить в Загрузки" android:textAllCaps="false" />
             <ToggleButton android:id="@+id/transfer_restore" style="@style/PlannerPrimaryButton"
                 android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
-                android:textOff="Восстановить задачи" android:textOn="Восстановить задачи" android:textAllCaps="false" />
+                android:textOff="Восстановить данные" android:textOn="Восстановить данные" android:textAllCaps="false" />
             <ToggleButton android:id="@+id/transfer_cancel" style="@style/PlannerSecondaryButton"
                 android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
                 android:textOff="Отмена" android:textOn="Отмена" android:textAllCaps="false" />

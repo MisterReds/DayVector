@@ -89,4 +89,15 @@
         <item name="android:textSize">15sp</item>
         <item name="android:paddingHorizontal">4dp</item>
     </style>
+    <style name="KnowledgeKind" parent="@android:style/Widget.Material.Light.CompoundButton.RadioButton">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:button">@null</item>
+        <item name="android:gravity">center</item>
+        <item name="android:background">@drawable/repeat_day</item>
+        <item name="android:textColor">@color/repeat_text</item>
+        <item name="android:textSize">15sp</item>
+    </style>
 </resources>

@@ -1,0 +1,44 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:orientation="horizontal">
+        <ToggleButton android:id="@+id/note_back" style="@style/DawnButton"
+            android:layout_width="48dp" android:layout_height="48dp" android:textOn="" android:textOff=""
+            android:drawableStart="@drawable/ico_back" android:paddingHorizontal="13dp" android:contentDescription="Назад" />
+        <TextView style="@style/PlannerBody" android:layout_width="0dp" android:layout_weight="1"
+            android:text="Запись" android:textSize="20sp" android:textStyle="bold" android:textColor="@color/planner_text" />
+        <ToggleButton android:id="@+id/note_archive" style="@style/DawnButton"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:textOn="В архив" android:textOff="В архив" android:textColor="@color/planner_secondary_text" />
+    </LinearLayout>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+            <RadioGroup android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:background="@drawable/mist" android:layout_marginVertical="12dp">
+                <RadioButton android:id="@+id/note_type" style="@style/KnowledgeKind" android:text="Заметка" />
+                <RadioButton android:id="@+id/goal_type" style="@style/KnowledgeKind" android:text="Цель" />
+                <RadioButton android:id="@+id/rule_type" style="@style/KnowledgeKind" android:text="Правило" />
+            </RadioGroup>
+            <EditText android:id="@+id/note_title" style="@style/DawnEdit" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:hint="Название" android:textSize="24sp"
+                android:textStyle="bold" android:inputType="textCapSentences" android:singleLine="true" />
+            <EditText android:id="@+id/note_body" style="@style/DawnEdit" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:minLines="5" android:gravity="top|start"
+                android:inputType="textMultiLine|textCapSentences" android:lineSpacingExtra="4dp" android:textSize="17sp"
+                android:hint="Например, по средам я свободен после 17:00" android:paddingVertical="14dp" />
+            <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#DFE5E4"/>
+            <CheckBox android:id="@+id/note_allowed" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:minHeight="52dp" android:text="Использовать в контексте ИИ"
+                android:buttonTint="#047467" android:textColor="@color/planner_text" android:textSize="16sp" />
+            <TextView android:id="@+id/note_privacy" style="@style/PlannerBody" android:textSize="14sp"
+                android:text="Сейчас записи хранятся на устройстве. Отмеченные появятся в разделе «Для ИИ». Отправки в чат пока нет." />
+            <ToggleButton android:id="@+id/note_reset" style="@style/DawnButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textColor="@color/planner_overdue" android:textOn="Сбросить изменения" android:textOff="Сбросить изменения" />
+        </LinearLayout>
+    </ScrollView>
+    <TextView android:id="@+id/note_status" style="@style/PlannerBody" android:textSize="13sp"
+        android:accessibilityLiveRegion="polite" />
+    <ToggleButton android:id="@+id/note_save" style="@style/PlannerPrimaryButton"
+        android:layout_width="match_parent" android:layout_height="54dp" android:textAllCaps="false"
+        android:textOn="Сохранить" android:textOff="Сохранить"/>
+</LinearLayout>

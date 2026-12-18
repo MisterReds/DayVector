@@ -1,3 +1,6 @@
+#[path = "knowledge_ui.rs"]
+mod knowledge_ui;
+use planner_local_store::EntryFilter;
 #[path = "calendar_ui.rs"]
 mod calendar_ui;
 #[path="dawn.rs"]
@@ -69,6 +72,8 @@ pub enum Page {
     Day(i64),
     Week(i64),
     Month(i64),
+    Notes(EntryFilter,String),
+    Note(Option<String>),
     Categories,
     Filtered(bool,String),
     Inbox,
@@ -87,6 +92,7 @@ pub enum Page {
     NewSubtask(String),
 }
 enum Action {
+    Knowledge(knowledge_ui::Command),
     Quick,
     Expand(GlobalRef),
     Reveal(GlobalRef,GlobalRef),
@@ -172,6 +178,7 @@ pub struct Ui {
     history: crate::navigation::History<Page>,
     clicks: Vec<Click>,
     card: Option<Card>,
+    note: Option<knowledge_ui::Editor>,
     picker: Option<picker::Picker>,
     grid: Option<grid::Grid>,
     grid_clicks: Vec<Click>,
@@ -400,6 +407,8 @@ impl Ui {
             Page::Today | Page::Day(_) => "today",
             Page::Week(_) => "week",
             Page::Month(_) => "month",
+            Page::Notes(_,_) => "notes",
+            Page::Note(_) => "note",
             Page::Categories => "collection",
             Page::Filtered(_,_) => "inbox",
             Page::Inbox | Page::Archive | Page::Search(_) | Page::Overdue => "inbox",
@@ -414,7 +423,9 @@ impl Ui {
         let root = inflate(env, a, layout)?;
         let quick=matches!(page,Page::Card(None)) && !matches!(self.page,Page::Drafts)
             && store.draft("new")?.is_none();
-        if matches!(page, Page::Card(_) | Page::NewSubtask(_) | Page::Copy(_)) {
+        if let Page::Note(ref id)=page {
+            next.note_editor(env,a,&root,store,id.as_deref())?;
+        } else if matches!(page, Page::Card(_) | Page::NewSubtask(_) | Page::Copy(_)) {
             let (card_id, parent_id) = match page {
                 Page::Copy(_) => (None,None),
                 Page::Card(id) => (id, None),
@@ -454,7 +465,9 @@ impl Ui {
             }
             let at=match &page {Page::Day(t)|Page::Week(t)|Page::Month(t)=>*t,_=>time::now()};
             next.bind(env,a,&root,"open_week",Action::Navigate(Page::Week(at)))?;
-            next.bind(env,a,&root,"add_task",Action::Quick)?;
+            next.bind(env,a,&root,"nav_notes",Action::Navigate(Page::Notes(EntryFilter::Active,String::new())))?;
+            let create = if matches!(page,Page::Notes(_,_)) {Action::Push(Page::Note(None))}else{Action::Quick};
+            next.bind(env,a,&root,"add_task",create)?;
             next.bind(env,a,&root,"nav_today",Action::Navigate(Page::Today))?;
             next.bind(env,a,&root,"nav_inbox",Action::Navigate(Page::Inbox))?;
             if main || matches!(page,Page::Week(_)|Page::Month(_)|Page::Categories) {
@@ -465,7 +478,11 @@ impl Ui {
             if matches!(page, Page::Drafts | Page::Trash | Page::Mods | Page::Sync | Page::Transfer) {
                 next.bind(env, a, &root, "settings_back", Action::Navigate(Page::Settings))?;
             }
-            if let Page::Month(at)=page {
+            if let Page::Notes(filter,ref query)=page {
+                let active=view(env,a,&root,"nav_notes")?;
+                set_bool(env,&active,"setSelected",true)?;
+                next.notes(env,a,&root,store,filter,query)?;
+            } else if let Page::Month(at)=page {
                 next.bind(env,a,&root,"open_settings",Action::Navigate(Page::Settings))?;
                 next.bind(env,a,&root,"calendar_mode",Action::Navigate(Page::Week(at)))?;
                 next.month(env,a,&root,store,at)?;
@@ -701,7 +718,7 @@ impl Ui {
         // Do not steal autofocus to the first field and open IME on navigation.
         set_bool(env, &root, "setFocusableInTouchMode", true)?;
         env.call_method(&root, "requestFocus", "()Z", &[])?;
-        if self.card.is_some() || matches!(self.page, Page::Search(_) | Page::Inbox) { dawn::hide_keyboard(env,a)?; }
+        if self.card.is_some() || self.note.is_some() || matches!(self.page, Page::Notes(_,_) | Page::Search(_) | Page::Inbox) { dawn::hide_keyboard(env,a)?; }
         if quick {dawn::overlay(env,a,&root)?;}else{set_content(env,a,&root)?;}
         *self = next;
         Ok(())
@@ -1000,6 +1017,7 @@ impl Ui {
                 self.show(env,a,store,self.page.clone())?;
             }
         }
+        if let Some(note)=self.note.as_mut(){ note.checkpoint(env,store,false)?; }
         self.poll_sync(env, a, store)?;
         self.poll_transfer(env, a, store)?;
         if let Some(picker) = self.picker.as_ref() {
@@ -1044,6 +1062,10 @@ impl Ui {
                 }
             }
             match &b.action {
+                Action::Knowledge(command)=>{
+                    let command=command.clone();
+                    self.knowledge_command(env,a,store,&command)?;
+                }
                 Action::Quick=>self.push_page(env,a,store,Page::Card(None))?,
                 Action::Expand(root)=>{dawn::sheet(env,a,root.as_obj(),false)?; self.quick_root=None;},
                 Action::Reveal(group,input)=>{

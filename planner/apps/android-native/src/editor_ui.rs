@@ -156,6 +156,7 @@ impl Card {
 
 impl Ui {
     pub fn checkpoint(&mut self, env: &mut JNIEnv<'_>, store: &Store) -> Result<()> {
+        if let Some(note) = self.note.as_mut(){note.checkpoint(env,store,true)?;}
         if let Some(card) = self.card.as_mut() {
             card.checkpoint(env, store, true)?;
         }

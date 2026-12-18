@@ -18,8 +18,8 @@
             <ToggleButton android:id="@+id/open_trash" style="@style/SettingsRow" android:textOn="Корзина" android:textOff="Корзина"/>
             <TextView style="@style/PlannerSection" android:text="Данные"/>
             <ToggleButton android:id="@+id/sync_settings" style="@style/SettingsRow" android:textOn="Синхронизация" android:textOff="Синхронизация"/>
-            <ToggleButton android:id="@+id/data_transfer" style="@style/SettingsRow" android:textOn="Перенос задач" android:textOff="Перенос задач"/>
-            <TextView style="@style/PlannerBody" android:text="Сохрани копию задач или восстанови их из файла без подключения к серверу."/>
+            <ToggleButton android:id="@+id/data_transfer" style="@style/SettingsRow" android:textOn="Перенос данных" android:textOff="Перенос данных"/>
+            <TextView style="@style/PlannerBody" android:text="Сохрани копию задач и базы знаний или восстанови их из файла без подключения к серверу."/>
             <TextView style="@style/PlannerSection" android:text="Расширения"/>
             <ToggleButton android:id="@+id/open_mods" style="@style/SettingsRow" android:textOn="Моды" android:textOff="Моды"/>
             <TextView style="@style/PlannerBody" android:text="Установка, обновление и управление разрешениями модов."/>

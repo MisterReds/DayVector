@@ -44,6 +44,16 @@ struct Data {
     manifests: Vec<String>,
     #[serde(deserialize_with = "bounded_vec::<_, _, MAX_ROWS>")]
     values: Vec<Field>,
+    #[serde(default, skip_serializing_if="Vec::is_empty",deserialize_with="bounded_vec::<_, _, MAX_TASKS>")]
+    knowledge: Vec<Note>,
+}
+
+#[derive(Deserialize,Serialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    id: String,
+    content: crate::EntryText,
+    archived: bool,
 }
 
 // Bound allocations while parsing, not only after the 8 MiB input is decoded.
@@ -139,6 +149,7 @@ pub struct PortableImport {
 #[derive(Debug, PartialEq, Eq)]
 pub struct PortableCounts {
     pub tasks: usize,
+    pub knowledge: usize,
     pub children: usize,
     pub deadlines: usize,
     pub blocks: usize,
@@ -184,6 +195,11 @@ impl Data {
                 > MAX_ROWS
         {
             return Err(TOO_LARGE.into());
+        }
+        if self.knowledge.len()>MAX_TASKS {return Err(TOO_LARGE.into());}
+        let mut note_ids=BTreeSet::new();
+        for n in &self.knowledge {
+            if !uuid(&n.id) || !note_ids.insert(&n.id) || n.content.validate().is_err(){return Err(BAD.into());}
         }
         let mut parents = BTreeMap::new();
         for t in &self.tasks {
@@ -325,6 +341,7 @@ impl PortableImport {
         let d = &self.data;
         PortableCounts {
             tasks: d.tasks.len(),
+            knowledge: d.knowledge.len(),
             children: d.tasks.iter().filter(|c| c.parent_id.is_some()).count(),
             deadlines: d.tasks.iter().filter(|c| c.deadline_utc.is_some()).count(),
             blocks: d.blocks.len(),
@@ -380,6 +397,9 @@ impl Store {
         let tx = self.0.unchecked_transaction()?;
         let mut remaining = PORTABLE_LIMIT;
         let data=Data{
+            knowledge: rows(&tx,"SELECT id,kind,title,body,archived FROM knowledge ORDER BY rowid",&mut remaining,|r|Ok(Note{
+                id:r.get(0)?,content:crate::EntryText{kind:r.get(1)?,title:r.get(2)?,body:r.get(3)?},archived:r.get(4)?
+            }))?,
             tasks: rows(&tx,"SELECT id,parent_id,title,body_md,done,deadline_utc,coalesce(project,''),coalesce(tags,'') FROM tasks t LEFT JOIN task_labels l ON l.task_id=t.id ORDER BY t.rowid",&mut remaining,|r|Ok(Card{id:r.get(0)?,parent_id:r.get(1)?,title:r.get(2)?,body_md:r.get(3)?,done:r.get(4)?,deadline_utc:r.get(5)?,project:r.get(6)?,tags:r.get(7)?}))?,
             blocks: rows(&tx,"SELECT id,task_id,start_utc,end_utc FROM time_blocks ORDER BY rowid",&mut remaining,|r|Ok(Block{id:r.get(0)?,task_id:r.get(1)?,start_utc:r.get(2)?,end_utc:r.get(3)?}))?,
             checklist: rows(&tx,"SELECT id,task_id,title,done,position FROM checklist_items ORDER BY task_id,position",&mut remaining,|r|Ok(Check{id:r.get(0)?,task_id:r.get(1)?,title:r.get(2)?,done:r.get(3)?,position:r.get(4)?}))?,
@@ -406,6 +426,7 @@ impl Store {
         let fresh: bool = tx.query_row(
             "SELECT generation IS NULL AND cursor IS NULL
             AND NOT EXISTS(SELECT 1 FROM tasks)
+            AND NOT EXISTS(SELECT 1 FROM knowledge)
             AND NOT EXISTS(SELECT 1 FROM local_mods)
             AND NOT EXISTS(SELECT 1 FROM local_sync WHERE enabled)
             AND NOT EXISTS(SELECT 1 FROM observed)
@@ -428,6 +449,10 @@ impl Store {
         let data = &preview.data;
         // Preserve SQLite presentation order even if a child precedes its parent.
         tx.pragma_update(None, "defer_foreign_keys", true)?;
+        for n in &data.knowledge {
+            tx.execute("INSERT INTO knowledge(id,revision,kind,title,body,allowed,archived) VALUES(?,1,?,?,?,0,?)",
+                params![n.id,n.content.kind,n.content.title,n.content.body,n.archived])?;
+        }
         for t in &data.tasks {
             tx.execute("INSERT INTO tasks(id,parent_id,title,body_md,done,deadline_utc) VALUES(?,?,?,?,?,?)",
                 params![t.id,t.parent_id,t.title,t.body_md,t.done,t.deadline_utc])?;

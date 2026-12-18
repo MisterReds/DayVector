@@ -19,7 +19,7 @@
             android:layout_weight="1"
             android:drawableTop="@drawable/ico_day"
             android:drawablePadding="4dp"
-            android:paddingVertical="7dp"
+            android:paddingVertical="7dp" android:paddingHorizontal="0dp"
             android:textSize="12sp" />
         <ToggleButton
             android:id="@+id/open_week" style="@style/DawnButton"
@@ -30,7 +30,7 @@
             android:layout_weight="1"
             android:drawableTop="@drawable/ico_week"
             android:drawablePadding="4dp"
-            android:paddingVertical="7dp"
+            android:paddingVertical="7dp" android:paddingHorizontal="0dp"
             android:textSize="12sp" />
         <ToggleButton
             android:id="@+id/nav_inbox" style="@style/DawnButton"
@@ -41,8 +41,13 @@
             android:layout_weight="1"
             android:drawableTop="@drawable/ico_inbox"
             android:drawablePadding="4dp"
-            android:paddingVertical="7dp"
+            android:paddingVertical="7dp" android:paddingHorizontal="0dp"
             android:textSize="12sp" />
+        <ToggleButton android:id="@+id/nav_notes" style="@style/DawnButton"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:textOn="База" android:textOff="База" android:contentDescription="База знаний"
+            android:drawableTop="@drawable/ico_notes" android:drawablePadding="4dp"
+            android:paddingVertical="7dp" android:paddingHorizontal="0dp" android:textSize="12sp" />
         <ToggleButton
             android:id="@+id/add_task" style="@style/DawnButton"
             android:layout_width="54dp"
