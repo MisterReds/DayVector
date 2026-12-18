@@ -1,4 +1,5 @@
 use super::*;
+use crate::giga_install as giga;
 use crate::voice::{self, LIMIT, RATE};
 use jni::JavaVM;
 use std::{
@@ -14,6 +15,7 @@ static ACCESS_VOICE: Mutex<()> = Mutex::new(());
 #[derive(Default, Clone)]
 pub(super) struct Voice {
     pub(super) dir: PathBuf,
+    pub(super) giga_dir: PathBuf,
     setup: bool,
     job: Option<Rc<Worker>>,
     title: String,
@@ -44,6 +46,36 @@ impl Ui {
             }
         }
     }
+}
+
+fn launch_chatgpt(env: &mut JNIEnv, a: &JObject) -> Result<()> {
+    let pm = env
+        .call_method(
+            a,
+            "getPackageManager",
+            "()Landroid/content/pm/PackageManager;",
+            &[],
+        )?
+        .l()?;
+    let name = env.new_string("com.openai.chatgpt")?;
+    let intent = env
+        .call_method(
+            pm,
+            "getLaunchIntentForPackage",
+            "(Ljava/lang/String;)Landroid/content/Intent;",
+            &[JValue::Object(&name)],
+        )?
+        .l()?;
+    if intent.is_null() {
+        return Err("ChatGPT unavailable".into());
+    }
+    env.call_method(
+        a,
+        "startActivity",
+        "(Landroid/content/Intent;)V",
+        &[JValue::Object(&intent)],
+    )?;
+    Ok(())
 }
 
 fn permitted(env: &mut JNIEnv, a: &JObject) -> Result<bool> {
@@ -83,6 +115,8 @@ impl Voice {
     ) -> Result<()> {
         let forget = view(env, a, root, "chat_forget_voice")?;
         visible(env, &forget, settings && self.dir.is_dir())?;
+        let forget = view(env, a, root, "chat_forget_giga")?;
+        visible(env, &forget, settings && self.giga_dir.is_dir())?;
         let strip = view(env, a, root, "voice_box")?;
         visible(env, &strip, self.open())?;
         if !self.open() {
@@ -90,16 +124,34 @@ impl Voice {
         }
         let recording = self.job.as_ref().is_some_and(|j| j.recording) && self.decoding.is_none();
         let done = view(env, a, root, "voice_done")?;
-        visible(env, &done, self.setup || recording)?;
-        button_text(
-            env,
-            &done,
-            if self.setup {
-                "Скачать · 26 МБ"
-            } else {
-                "В текст"
-            },
-        )?;
+        visible(env, &done, recording)?;
+        button_text(env, &done, "В текст")?;
+        for id in ["voice_giga", "voice_external", "voice_whisper"] {
+            let button = view(env, a, root, id)?;
+            visible(env, &button, self.setup)?;
+            if self.setup && id == "voice_giga" {
+                button_text(
+                    env,
+                    &button,
+                    if giga::installed(&self.giga_dir) {
+                        "Записать · GigaAM"
+                    } else {
+                        "Скачать GigaAM · 272 МБ"
+                    },
+                )?;
+            }
+            if self.setup && id == "voice_whisper" {
+                button_text(
+                    env,
+                    &button,
+                    if voice::installed(&self.dir) {
+                        "Записать · Whisper Tiny"
+                    } else {
+                        "Скачать Whisper Tiny · 26 МБ"
+                    },
+                )?;
+            }
+        }
         dawn::field(env, a, root, "voice_title", &self.title)?;
         dawn::field(
             env,
@@ -107,13 +159,13 @@ impl Voice {
             root,
             "voice_info",
             if self.setup {
-                "Whisper Tiny с Hugging Face распознаёт русскую речь на телефоне. Аудио останется здесь. Текст можно проверить перед отправкой."
+                "Для русской речи рекомендуем GigaAM. Обе модели загружаются с Hugging Face и работают на телефоне. В ChatGPT текст нужно скопировать вручную."
             } else if recording {
                 "Идёт запись · до 30 секунд"
             } else if self.decoding.is_some() {
                 "Текст появится в поле сообщения"
             } else {
-                "После загрузки нажмите микрофон"
+                "После загрузки выберите «Записать»"
             },
         )
     }
@@ -132,18 +184,30 @@ impl Voice {
                 self.setup = false;
                 status.clear();
             }
-            VoiceDone if self.setup => {
+            External if self.setup => {
                 self.setup = false;
-                self.start(None, status);
+                *status = if launch_chatgpt(env, a).is_ok() {
+                    "Вставьте расшифровку из ChatGPT в поле сообщения."
+                } else {
+                    let _ = env.exception_clear();
+                    "Не удалось открыть ChatGPT. Проверьте, установлено ли приложение."
+                }
+                .into();
             }
             VoiceDone => {
                 if let Some(job) = &self.job {
                     job.finish.store(true, Ordering::Release)
                 }
             }
-            ForgetVoice if !self.open() => {
+            ForgetVoice | ForgetGiga if !self.open() => {
                 *status = if let Ok(_guard) = ACCESS_VOICE.try_lock() {
-                    if std::fs::remove_dir_all(&self.dir).is_ok() {
+                    if std::fs::remove_dir_all(if c == ForgetGiga {
+                        &self.giga_dir
+                    } else {
+                        &self.dir
+                    })
+                    .is_ok()
+                    {
                         "Модель удалена с телефона."
                     } else {
                         "Не удалось удалить модель."
@@ -156,14 +220,28 @@ impl Voice {
             Mic if !self.open() => {
                 dawn::hide_keyboard(env, a)?;
                 status.clear();
-                if !voice::installed(&self.dir) {
-                    self.setup = true;
-                    self.title = "Голосовой ввод".into();
+                self.setup = true;
+                self.title = "Голосовой ввод".into();
+            }
+            Giga | Whisper if self.setup => {
+                status.clear();
+                let large = c == Giga;
+                let ready = if large {
+                    giga::installed(&self.giga_dir)
+                } else {
+                    voice::installed(&self.dir)
+                };
+                if !ready {
+                    self.setup = false;
+                    self.start(None, status, large);
                 } else {
                     match permitted(env, a) {
-                        Ok(true) => self.start(Some(env.get_java_vm()?), status),
+                        Ok(true) => {
+                            self.setup = false;
+                            self.start(Some(env.get_java_vm()?), status, large);
+                        }
                         Ok(false) => {
-                            *status = "После разрешения нажмите микрофон ещё раз. Доступ можно изменить в настройках Android.".into()
+                            *status = "После разрешения нажмите «Записать». Изменить доступ можно в настройках Android.".into()
                         }
                         Err(_) => {
                             let _ = env.exception_clear();
@@ -177,7 +255,7 @@ impl Voice {
         Ok(())
     }
 
-    fn start(&mut self, vm: Option<JavaVM>, status: &mut String) {
+    fn start(&mut self, vm: Option<JavaVM>, status: &mut String, large: bool) {
         let recording = vm.is_some();
         let (tx, events) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -188,12 +266,17 @@ impl Voice {
             cancel: cancel.clone(),
             finish: finish.clone(),
         };
-        let dir = self.dir.clone();
+        let dir = if large {
+            self.giga_dir.clone()
+        } else {
+            self.dir.clone()
+        };
+        let name = if large { "GigaAM" } else { "Whisper Tiny" };
         self.decoding = None;
         self.title = if recording {
             "Включаю микрофон…"
         } else {
-            "Загружаю Whisper · 0%"
+            "Начинаю загрузку…"
         }
         .into();
         let run = move || {
@@ -211,15 +294,24 @@ impl Voice {
                         return Err(CANCEL);
                     }
                     let _ = tx.send(Event::Decoding);
-                    voice::transcribe(&dir, &samples, cancelled).map(Some)
+                    if large {
+                        giga::transcribe(&dir, &samples, cancelled).map(Some)
+                    } else {
+                        voice::transcribe(&dir, &samples, cancelled).map(Some)
+                    }
                 } else {
                     let percent = std::cell::Cell::new(0);
-                    voice::download(&dir, |n| {
+                    let progress = |n| {
                         if percent.replace(n) != n {
-                            let _ = tx.send(Event::Progress(format!("Загружаю Whisper · {n}%")));
+                            let _ = tx.send(Event::Progress(format!("{name} · {n}%")));
                         }
                         !cancelled()
-                    })?;
+                    };
+                    if large {
+                        giga::download(&dir, progress)?;
+                    } else {
+                        voice::download(&dir, progress)?;
+                    }
                     Ok(None)
                 }
             };
@@ -280,7 +372,7 @@ impl Voice {
                             text.push_str(&words);
                             "Проверьте текст перед отправкой."
                         }
-                        Ok(None) => "Whisper готов. Нажмите микрофон для записи.",
+                        Ok(None) => "Модель готова. Нажмите микрофон и выберите «Записать».",
                         Err(msg) => msg,
                     }
                     .into();

@@ -30,6 +30,7 @@
             <ToggleButton android:id="@+id/chat_files" style="@style/ChatOption" android:drawableStart="@drawable/ico_folder" android:drawableEnd="@drawable/chat_up" android:textOn="Файл из загрузок" android:textOff="Файл из загрузок"/>
             <LinearLayout android:id="@+id/chat_options" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
             <ToggleButton android:id="@+id/chat_usage" style="@style/ChatOption" android:drawableEnd="@drawable/chat_up" android:textOn="Лимиты · Manage usage" android:textOff="Лимиты · Manage usage"/>
+            <ToggleButton android:id="@+id/chat_forget_giga" style="@style/ChatOption" android:textOn="Удалить GigaAM" android:textOff="Удалить GigaAM"/>
             <ToggleButton android:id="@+id/chat_forget_voice" style="@style/ChatOption" android:textOn="Удалить Whisper · 26 МБ" android:textOff="Удалить Whisper · 26 МБ"/>
             <ToggleButton android:id="@+id/chat_logout" style="@style/ChatOption" android:textColor="@color/planner_overdue" android:textOn="Выйти из ChatGPT" android:textOff="Выйти из ChatGPT"/>
         </LinearLayout>
@@ -40,6 +41,9 @@
     <LinearLayout android:id="@+id/voice_box" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="12dp" android:layout_marginVertical="9dp" android:padding="12dp" android:background="@drawable/chat_composer" android:visibility="gone">
         <TextView android:id="@+id/voice_title" style="@style/ChatLabel" android:gravity="center" android:textColor="#065B54" android:textSize="17sp" android:fontFamily="sans-serif-medium"/>
         <TextView android:id="@+id/voice_info" style="@style/ChatLabel" android:gravity="center" android:paddingVertical="8dp"/>
+        <ToggleButton android:id="@+id/voice_giga" style="@style/ChatPrimary" android:layout_marginBottom="8dp" android:textSize="16sp"/>
+        <ToggleButton android:id="@+id/voice_external" style="@style/ChatOption" android:drawableEnd="@drawable/chat_up" android:textOn="Открыть ChatGPT" android:textOff="Открыть ChatGPT"/>
+        <ToggleButton android:id="@+id/voice_whisper" style="@style/ChatOption" android:textSize="15sp"/>
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
             <ToggleButton android:id="@+id/voice_cancel" style="@style/ChatOption" android:layout_width="0dp" android:layout_weight="1" android:gravity="center" android:layout_marginBottom="0dp" android:paddingHorizontal="4dp" android:textOn="Отмена" android:textOff="Отмена"/>
             <ToggleButton android:id="@+id/voice_done" style="@style/ChatPrimary" android:layout_width="0dp" android:layout_weight="1.7" android:layout_marginStart="8dp" android:paddingHorizontal="4dp" android:textSize="15sp"/>

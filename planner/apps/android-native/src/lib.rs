@@ -24,3 +24,8 @@ mod document;
 
 #[cfg(any(target_os = "android", test))]
 mod voice;
+
+#[cfg(any(target_os = "android", test))]
+mod giga;
+#[cfg(any(target_os = "android", test))]
+mod giga_install;

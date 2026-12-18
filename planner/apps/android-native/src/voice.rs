@@ -188,7 +188,7 @@ fn decode(json: &[u8], ids: &[u32]) -> Result<String> {
     Ok(text)
 }
 
-pub fn transcribe(dir: &Path, samples: &[i16], cancel: impl Fn() -> bool) -> Result<String> {
+pub fn check_recording(samples: &[i16]) -> Result<()> {
     if samples.len() > LIMIT
         || samples.len() < RATE / 3
         || !samples
@@ -197,6 +197,10 @@ pub fn transcribe(dir: &Path, samples: &[i16], cancel: impl Fn() -> bool) -> Res
     {
         return Err(QUIET);
     }
+    Ok(())
+}
+pub fn transcribe(dir: &Path, samples: &[i16], cancel: impl Fn() -> bool) -> Result<String> {
+    check_recording(samples)?;
     if cancel() {
         return Err(CANCEL);
     }

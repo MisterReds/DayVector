@@ -101,6 +101,8 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
                     raise SystemExit('Missing production ChatGPT endpoint. Rebuild in a clean target directory.')
             if b'https://huggingface.co/lmz/candle-whisper/resolve/' not in b or b'http://127.0.0.1:18783' in b:
                 raise SystemExit('Unexpected voice model source in release candidate.')
+            if b'https://huggingface.co/mrsoundmind/gigaam-v3-e2e-ctc-gguf/resolve/' not in b or b'http://127.0.0.1:18784' in b:
+                raise SystemExit('Unexpected GigaAM source in release candidate.')
             if re.search(rb'http://127[.]0[.]0[.]1:[0-9]+/(?:api/accounts|v1)', b):
                 raise SystemExit('Test service found in release candidate.')
         assert not re.search(rb'(?:dex\n|cdex)[0-9]{3}\0|android[/\.]webkit[/\.]WebView',b),name

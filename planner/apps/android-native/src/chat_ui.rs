@@ -26,6 +26,10 @@ pub(super) enum Command {
     VoiceCancel,
     VoiceDone,
     ForgetVoice,
+    ForgetGiga,
+    Giga,
+    Whisper,
+    External,
     Files,
     Unfile,
     Reject,
@@ -487,6 +491,8 @@ impl Views {
         }
         let info = if s.reader.is_some() {
             "Читаю файл…"
+        } else if !s.active && !s.draft.text.is_empty() && s.status.is_empty() {
+            "Текст в черновике. Войди в ChatGPT, чтобы проверить и отправить."
         } else if !s.active && s.draft.file.is_some() && s.status.is_empty() {
             "Файл выбран. Перед отправкой войди в ChatGPT."
         } else {
@@ -640,8 +646,13 @@ impl Ui {
     ) -> Result<()> {
         use Command::*;
         self.chat.voice.dir = self.private_dir.join("whisper-tiny");
+        self.chat.voice.giga_dir = self.private_dir.join("gigaam-v3");
         for (id, c) in [
             ("chat_mic", Mic),
+            ("voice_giga", Giga),
+            ("voice_external", External),
+            ("voice_whisper", Whisper),
+            ("chat_forget_giga", ForgetGiga),
             ("voice_cancel", VoiceCancel),
             ("voice_done", VoiceDone),
             ("chat_forget_voice", ForgetVoice),
@@ -812,7 +823,18 @@ impl Ui {
         let s = &mut self.chat;
         let path = self.private_dir.join("assistant.sealed");
         v.capture(env, s)?;
-        if s.voice.open() || matches!(c, Mic | VoiceCancel | VoiceDone | ForgetVoice) {
+        if s.voice.open()
+            || matches!(
+                c,
+                Mic | VoiceCancel
+                    | VoiceDone
+                    | ForgetVoice
+                    | ForgetGiga
+                    | Giga
+                    | Whisper
+                    | External
+            )
+        {
             if s.job.is_none() && s.reader.is_none() {
                 s.voice.command(env, a, c, &mut s.status)?;
             }
@@ -1012,7 +1034,8 @@ impl Ui {
             Login => {
                 s.begin(env, a, path, Login, String::new());
             }
-            Back | Mic | VoiceCancel | VoiceDone | ForgetVoice => {}
+            Back | Mic | VoiceCancel | VoiceDone | ForgetVoice | ForgetGiga | Giga | Whisper
+            | External => {}
         }
         v.render(env, a, s)
     }
@@ -1158,6 +1181,12 @@ impl Ui {
 }
 
 impl Ui {
+    pub(in crate::android) fn open_chat_text(&mut self, content: String) {
+        match crate::conversation::shared_draft(&content) {
+            Ok(text) => self.chat.draft.text = text.into(),
+            Err(msg) => self.chat.status = msg.into(),
+        }
+    }
     pub(in crate::android) fn open_chat_file(&mut self, input: Result<chat_file::Reader>) {
         match input {
             Ok(reader) => self.chat.reader = Some(Rc::new(reader)),

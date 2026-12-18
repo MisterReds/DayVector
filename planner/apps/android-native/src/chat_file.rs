@@ -149,3 +149,57 @@ pub fn start(env: &mut JNIEnv, a: &JObject) -> Result<Reader> {
         })?;
     Ok(Reader(rx, Instant::now()))
 }
+
+// A text share creates a draft in this activity. Never read the clipboard,
+// open a URL from the message, or mistake an attached file's caption for it.
+pub fn shared_text(env: &mut JNIEnv, a: &JObject) -> Result<Option<String>> {
+    let intent = env
+        .call_method(a, "getIntent", "()Landroid/content/Intent;", &[])?
+        .l()?;
+    for (method, expected) in [
+        ("getAction", "android.intent.action.SEND"),
+        ("getType", "text/plain"),
+    ] {
+        let raw = JString::from(
+            env.call_method(&intent, method, "()Ljava/lang/String;", &[])?
+                .l()?,
+        );
+        if raw.is_null() {
+            return Ok(None);
+        }
+        let value: String = env.get_string(&raw)?.into();
+        if value != expected {
+            return Ok(None);
+        }
+    }
+    let key = env.new_string("android.intent.extra.STREAM")?;
+    if env
+        .call_method(
+            &intent,
+            "hasExtra",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&key)],
+        )?
+        .z()?
+    {
+        return Ok(None);
+    }
+    let key = env.new_string("android.intent.extra.TEXT")?;
+    let chars = env
+        .call_method(
+            &intent,
+            "getCharSequenceExtra",
+            "(Ljava/lang/String;)Ljava/lang/CharSequence;",
+            &[JValue::Object(&key)],
+        )?
+        .l()?;
+    if chars.is_null() {
+        return Ok(None);
+    }
+    let string = JString::from(
+        env.call_method(&chars, "toString", "()Ljava/lang/String;", &[])?
+            .l()?,
+    );
+    let text: String = env.get_string(&string)?.into();
+    Ok(Some(text))
+}

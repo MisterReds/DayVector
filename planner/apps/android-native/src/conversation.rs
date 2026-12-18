@@ -109,3 +109,24 @@ mod tests {
         );
     }
 }
+
+pub fn shared_draft(text: &str) -> Result<&str, &'static str> {
+    let text = text.trim();
+    if text.is_empty() || text.contains('\0') {
+        return Err("В сообщении нет подходящего текста.");
+    }
+    if text.len() > 48000 {
+        return Err("Текст больше 48 КБ. Поделитесь коротким фрагментом.");
+    }
+    Ok(text)
+}
+#[test]
+fn incoming_text_is_plain_and_bounded() {
+    assert_eq!(
+        shared_draft("  Перенеси на 10:30\n"),
+        Ok("Перенеси на 10:30")
+    );
+    assert!(shared_draft("   ").is_err());
+    assert!(shared_draft("A\0B").is_err());
+    assert!(shared_draft(&"Ю".repeat(24001)).is_err());
+}

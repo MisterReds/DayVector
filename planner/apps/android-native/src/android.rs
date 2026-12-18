@@ -121,9 +121,15 @@ impl State {
             file_import: None,
         });
         let page = if chat_file::is_chat(&mut env,&object)? {
-            let input=chat_file::start(&mut env,&object);
-            if input.is_err(){let _=env.exception_clear();}
-            state.ui.open_chat_file(input);
+            match chat_file::shared_text(&mut env,&object) {
+                Ok(Some(text)) => state.ui.open_chat_text(text),
+                other => {
+                    if other.is_err(){let _=env.exception_clear();}
+                    let input=chat_file::start(&mut env,&object);
+                    if input.is_err(){let _=env.exception_clear();}
+                    state.ui.open_chat_file(input);
+                }
+            }
             screens::Page::Chat
         }else{match portable_file::Import::begin(&mut env, &object) {
             Ok(Some(reader)) => {
