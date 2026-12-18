@@ -7,22 +7,33 @@ use std::{
     time::Duration,
 };
 type Result<T> = std::result::Result<T, &'static str>;
-const URL:&str="https://huggingface.co/mrsoundmind/gigaam-v3-e2e-ctc-gguf/resolve/c82dda67b6864f08debdecd87210a98e0d272cdd/gigaam-v3-e2e-ctc-Q8_0.gguf";
-const SIZE: u64 = 272_151_136;
-const HASH: &str = "9ccce4750dc813a493d96ca15ee251712bedec15ac9a02fa3d2bd732f08ae5eb";
+const URL: &str = "https://huggingface.co/handy-computer/gigaam-v3-e2e-ctc-gguf/resolve/59717de63d50dd9dd93b3249da6ad3f2f1c4ad6b/gigaam-v3-e2e-ctc-Q4_K_M.gguf";
+const SIZE: u64 = 182_497_888;
+const HASH: &str = "35581e11e048eef785657cff07e5fced794bba6d9c75143257f6452c8aeea655";
+// Keep the complete Q8 download from 0.8.4. Never mix Q8 and Q4 ranges.
+const OLD_SIZE: u64 = 272_151_136;
+const OLD_HASH: &str = "9ccce4750dc813a493d96ca15ee251712bedec15ac9a02fa3d2bd732f08ae5eb";
 const FILE: &str = "gigaam-v3.gguf";
-const PART: &str = "gigaam-v3.part";
-const DISK: &str = "Не удалось записать модель. Освободите 273 МБ на телефоне.";
+const PART: &str = "gigaam-q4.part";
+const DISK: &str = "Не удалось записать модель. Освободите 183 МБ на телефоне.";
 const NETWORK: &str = "Загрузка прервана. Проверьте сеть и нажмите «Скачать» ещё раз.";
 const BAD: &str = "GigaAM не прошла проверку. Скачайте модель заново.";
 const CANCEL: &str = "Отменено";
 
 pub fn installed(dir: &Path) -> bool {
-    fs::metadata(dir.join(FILE)).is_ok_and(|m| m.len() == SIZE)
+    fs::metadata(dir.join(FILE)).is_ok_and(|m| matches!(m.len(), SIZE | OLD_SIZE))
 }
 
-fn verified(path: &Path, cancel: impl Fn() -> bool) -> Result<File> {
+fn verified(path: &Path, allow_legacy: bool, cancel: impl Fn() -> bool) -> Result<File> {
     let mut file = File::open(path).map_err(|_| BAD)?;
+    let expected = match file.metadata().map_err(|_| BAD)?.len() {
+        SIZE => HASH,
+        OLD_SIZE if allow_legacy => OLD_HASH,
+        _ => {
+            let _ = fs::remove_file(path);
+            return Err(BAD);
+        }
+    };
     let mut ctx = Context::new(&SHA256);
     let mut buf = [0; 65536];
     loop {
@@ -41,7 +52,7 @@ fn verified(path: &Path, cancel: impl Fn() -> bool) -> Result<File> {
         .iter()
         .map(|v| format!("{v:02x}"))
         .collect::<String>();
-    if hash != HASH {
+    if hash != expected {
         let _ = fs::remove_file(path);
         return Err(BAD);
     }
@@ -49,9 +60,13 @@ fn verified(path: &Path, cancel: impl Fn() -> bool) -> Result<File> {
     Ok(file)
 }
 
-pub fn transcribe(dir: &Path, pcm: &[i16], cancel: impl Fn() -> bool) -> Result<String> {
+pub fn prepare(dir: &Path, cancel: impl Fn() -> bool) -> Result<File> {
+    verified(&dir.join(FILE), true, cancel)
+}
+
+pub fn transcribe(file: File, pcm: &[i16], cancel: impl Fn() -> bool) -> Result<String> {
     crate::voice::check_recording(pcm)?;
-    let file = verified(&dir.join(FILE), &cancel)?;
+    let pcm = crate::voice::trim_edges(pcm);
     let text = crate::giga::infer(file, pcm, cancel)
         .map_err(|_| "Не удалось распознать речь в GigaAM.")?;
     if !text.chars().any(char::is_alphanumeric) {
@@ -62,6 +77,8 @@ pub fn transcribe(dir: &Path, pcm: &[i16], cancel: impl Fn() -> bool) -> Result<
 
 pub fn download(dir: &Path, progress: impl Fn(u8) -> bool) -> Result<()> {
     fs::create_dir_all(dir).map_err(|_| DISK)?;
+    // A partial Q8 file cannot be resumed from the Q4 URL.
+    let _ = fs::remove_file(dir.join("gigaam-v3.part"));
     let path = dir.join(PART);
     let mut size = fs::metadata(&path).map(|m| m.len()).unwrap_or_default();
     if size > SIZE {
@@ -114,7 +131,7 @@ pub fn download(dir: &Path, progress: impl Fn(u8) -> bool) -> Result<()> {
             size += n as u64;
         }
     }
-    verified(&path, || !progress(100))?;
+    verified(&path, false, || !progress(100))?;
     fs::rename(path, dir.join(FILE)).map_err(|_| DISK)
 }
 #[cfg(test)]
@@ -128,12 +145,27 @@ mod tests {
         fs::write(&part, b"invalid").unwrap();
         assert_eq!(download(&dir, |_| false), Err(CANCEL));
         assert!(part.exists());
-        assert!(verified(&part, || false).is_err());
+        assert!(verified(&part, false, || false).is_err());
         assert!(!part.exists() && !installed(&dir));
         fs::remove_dir(dir).unwrap();
     }
     #[test]
-    #[ignore = "Network check, 272 MB from pinned repository"]
+    fn previous_download_is_recognized_but_still_verified() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(FILE);
+        for size in [OLD_SIZE, SIZE] {
+            File::create(&path).unwrap().set_len(size).unwrap();
+            assert!(installed(&dir));
+            assert_eq!(prepare(&dir, || true).unwrap_err(), CANCEL);
+            assert!(path.exists());
+            assert_eq!(prepare(&dir, || false).unwrap_err(), BAD);
+            assert!(!installed(&dir));
+        }
+        fs::remove_dir(&dir).unwrap();
+    }
+    #[test]
+    #[ignore = "Network check, 183 MB from pinned repository"]
     fn real_download() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let result = download(&dir, |_| true);

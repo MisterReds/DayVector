@@ -34,7 +34,7 @@ impl Drop for Worker {
 }
 enum Event {
     Progress(String),
-    Decoding,
+    Decoding(Instant),
     Done(R<Option<String>>),
 }
 
@@ -136,7 +136,7 @@ impl Voice {
                     if giga::installed(&self.giga_dir) {
                         "Записать · GigaAM"
                     } else {
-                        "Скачать GigaAM · 272 МБ"
+                        "Скачать GigaAM · 183 МБ"
                     },
                 )?;
             }
@@ -159,7 +159,7 @@ impl Voice {
             root,
             "voice_info",
             if self.setup {
-                "Для русской речи рекомендуем GigaAM. Обе модели загружаются с Hugging Face и работают на телефоне. В ChatGPT текст нужно скопировать вручную."
+                "GigaAM лучше понимает русскую речь. Whisper Tiny занимает меньше места. Обе модели работают на телефоне после загрузки с Hugging Face. Из ChatGPT текст нужно скопировать."
             } else if recording {
                 "Идёт запись · до 30 секунд"
             } else if self.decoding.is_some() {
@@ -289,16 +289,34 @@ impl Voice {
                     return Err(CANCEL);
                 }
                 if let Some(vm) = vm {
-                    let samples = record(&vm, &tx, &cancel, &finish)?;
-                    if cancelled() {
-                        return Err(CANCEL);
-                    }
-                    let _ = tx.send(Event::Decoding);
-                    if large {
-                        giga::transcribe(&dir, &samples, cancelled).map(Some)
-                    } else {
-                        voice::transcribe(&dir, &samples, cancelled).map(Some)
-                    }
+                    // Hash the pinned file once while recording. Join before
+                    // inference, reusing the same checked file descriptor.
+                    thread::scope(|scope| {
+                        let verify = if large {
+                            thread::Builder::new()
+                                .name("verify-dictation".into())
+                                .spawn_scoped(scope, || giga::prepare(&dir, cancelled))
+                                .ok()
+                        } else {
+                            None
+                        };
+                        let samples = record(&vm, &tx, &cancel, &finish)?;
+                        if cancelled() {
+                            return Err(CANCEL);
+                        }
+                        let _ = tx.send(Event::Decoding(Instant::now()));
+                        if large {
+                            let file = match verify {
+                                Some(handle) => handle
+                                    .join()
+                                    .map_err(|_| "Не удалось проверить GigaAM.")??,
+                                None => giga::prepare(&dir, cancelled)?,
+                            };
+                            giga::transcribe(file, &samples, cancelled).map(Some)
+                        } else {
+                            voice::transcribe(&dir, &samples, cancelled).map(Some)
+                        }
+                    })
                 } else {
                     let percent = std::cell::Cell::new(0);
                     let progress = |n| {
@@ -357,8 +375,8 @@ impl Voice {
                     self.title = label;
                     progress = true;
                 }
-                Event::Decoding => {
-                    self.decoding = Some(Instant::now());
+                Event::Decoding(start) => {
+                    self.decoding = Some(start);
                     self.title = "Распознаю на телефоне…".into();
                     redraw = true;
                 }
@@ -370,12 +388,17 @@ impl Voice {
                                 text.push(' ')
                             }
                             text.push_str(&words);
-                            "Проверьте текст перед отправкой."
+                            let elapsed = self
+                                .decoding
+                                .take()
+                                .map(|t| t.elapsed().as_secs_f32())
+                                .unwrap_or_default();
+                            format!("Готово за {:.1} с · Проверьте текст", elapsed)
+                                .replace('.', ",")
                         }
-                        Ok(None) => "Модель готова. Нажмите микрофон и выберите «Записать».",
-                        Err(msg) => msg,
-                    }
-                    .into();
+                        Ok(None) => "Модель готова. Нажмите микрофон и выберите «Записать».".into(),
+                        Err(msg) => msg.into(),
+                    };
                     return Ok(true);
                 }
             }

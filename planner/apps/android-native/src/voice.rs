@@ -1,9 +1,8 @@
 //! Local Russian dictation. Audio never crosses the network boundary.
 use candle_core::{Device, Tensor};
-use candle_transformers::models::whisper::{
-    self as w,
-    quantized_model::{VarBuilder, Whisper},
-};
+use candle_transformers::models::whisper as w;
+#[path = "tiny.rs"]
+mod tiny;
 use ring::digest::{digest, SHA256};
 use std::{fs, io::Read, path::Path, time::Duration};
 
@@ -199,6 +198,20 @@ pub fn check_recording(samples: &[i16]) -> Result<()> {
     }
     Ok(())
 }
+// Drop only sustained near-silence at the edges. Keep a 280 ms margin
+// and never alter pauses inside an utterance. Align with GigaAM's 40 ms grid.
+pub fn trim_edges(pcm: &[i16]) -> &[i16] {
+    const HOP: usize = 640;
+    const GUARD: usize = 7;
+    let voiced = |chunk: &[i16]| chunk.iter().any(|s| s.unsigned_abs() > 64);
+    let Some(first) = pcm.chunks(HOP).position(voiced) else {
+        return pcm;
+    };
+    let last = pcm.chunks(HOP).rposition(voiced).unwrap_or(first);
+    let from = first.saturating_sub(GUARD) * HOP;
+    let to = ((last + 1 + GUARD) * HOP).min(pcm.len());
+    &pcm[from..to]
+}
 pub fn transcribe(dir: &Path, samples: &[i16], cancel: impl Fn() -> bool) -> Result<String> {
     check_recording(samples)?;
     if cancel() {
@@ -208,13 +221,9 @@ pub fn transcribe(dir: &Path, samples: &[i16], cancel: impl Fn() -> bool) -> Res
     let cfg: w::Config =
         serde_json::from_slice(include_bytes!("../voice/config-tiny.json")).map_err(|_| ERROR)?;
     let cpu = &Device::Cpu;
-    let mut model = {
-        let vb =
-            VarBuilder::from_gguf_buffer(&ASSETS[0].verified(dir)?, cpu).map_err(|_| DAMAGED)?;
-        Whisper::load(&vb, cfg).map_err(|_| ERROR)?
-    };
+    let mut weights = tiny::Weights::new(ASSETS[0].verified(dir)?).map_err(|_| DAMAGED)?;
     let pcm: Vec<_> = samples.iter().map(|&s| s as f32 / 32768.).collect();
-    let mel = w::audio::pcm_to_mel(&model.config, &pcm, &filters());
+    let mel = w::audio::pcm_to_mel(&cfg, &pcm, &filters());
     let frames = mel.len() / 80;
     let mel = Tensor::from_vec(mel, (1, 80, frames), cpu)
         .and_then(|m| m.narrow(2, 0, w::N_FRAMES))
@@ -222,7 +231,8 @@ pub fn transcribe(dir: &Path, samples: &[i16], cancel: impl Fn() -> bool) -> Res
     if cancel() {
         return Err(CANCEL);
     }
-    let features = model.encoder.forward(&mel, true).map_err(|_| ERROR)?;
+    let features = weights.encode(mel, &cancel).map_err(|_| ERROR)?;
+    let mut decoder = weights.decoder(features, &cancel).map_err(|_| ERROR)?;
     // Start, Russian, transcribe, no timestamps. Special tokens never enter the draft.
     let mut ids = vec![50258u32, 50263, 50359, 50363];
     const EOS: usize = 50257;
@@ -230,15 +240,8 @@ pub fn transcribe(dir: &Path, samples: &[i16], cancel: impl Fn() -> bool) -> Res
         if cancel() {
             return Err(CANCEL);
         }
-        let mut scores = Tensor::new(ids.as_slice(), cpu)
-            .and_then(|x| x.unsqueeze(0))
-            .and_then(|x| model.decoder.forward(&x, &features, step == 0))
-            .and_then(|x| x.narrow(1, ids.len() - 1, 1))
-            .and_then(|x| model.decoder.final_linear(&x))
-            .and_then(|x| x.flatten_all())
-            .and_then(|x| x.to_vec1::<f32>())
-            .map_err(|_| ERROR)?;
-        for &id in &model.config.suppress_tokens {
+        let mut scores = decoder.scores(&ids).map_err(|_| ERROR)?;
+        for &id in &cfg.suppress_tokens {
             scores[id as usize] = f32::NEG_INFINITY
         }
         if step == 0 {
@@ -265,6 +268,17 @@ pub fn transcribe(dir: &Path, samples: &[i16], cancel: impl Fn() -> bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trimming_keeps_quiet_edges_and_internal_pauses() {
+        let mut pcm = vec![0; RATE * 10];
+        pcm[RATE] = 1000;
+        pcm[RATE * 8] = 1000;
+        let trimmed = trim_edges(&pcm);
+        assert_eq!(trimmed.len(), RATE * 7 + 15 * 640);
+        assert_eq!(trimmed[7 * 640], 1000);
+        assert_eq!(trimmed[7 * 640 + RATE * 7], 1000);
+        assert_eq!(trim_edges(&[0; 300]), &[0; 300]);
+    }
     #[test]
     fn silence_and_limits_before_loading() {
         for n in [0, 100, RATE, LIMIT + 1] {
