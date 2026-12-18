@@ -1,3 +1,4 @@
+mod assistant;
 mod knowledge;
 pub use knowledge::{Entry,EntryText,EntryFilter};
 mod planning;

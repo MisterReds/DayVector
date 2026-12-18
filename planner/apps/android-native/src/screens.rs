@@ -431,7 +431,10 @@ impl Ui {
         let root = inflate(env, a, layout)?;
         let quick=matches!(page,Page::Card(None)) && !matches!(self.page,Page::Drafts)
             && store.draft("new")?.is_none();
-        if page==Page::Chat { next.build_chat(env,a,&root)?; } else if let Page::Note(ref id)=page {
+        if page==Page::Chat {
+            next.chat.day = match self.page { Page::Day(at) => Some(at), _ => None };
+            next.build_chat(env,a,&root)?;
+        } else if let Page::Note(ref id)=page {
             next.note_editor(env,a,&root,store,id.as_deref())?;
         } else if matches!(page, Page::Card(_) | Page::NewSubtask(_) | Page::Copy(_)) {
             let (card_id, parent_id) = match page {

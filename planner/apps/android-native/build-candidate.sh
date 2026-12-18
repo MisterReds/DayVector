@@ -83,7 +83,7 @@ fi
 grep -F "package: name='$id' versionCode='$code' versionName='$version'" badging.txt
 grep -F 'launchable-activity:' badging.txt
 ! grep -q 'application-debuggable' badging.txt || exit 1
-python3 - "$apk" "$so" <<'PY'
+python3 - "$apk" "$so" "$mode" <<'PY'
 import re,sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as apk:
     names = apk.namelist()
@@ -92,6 +92,15 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     for name in names:
         assert name in {'AndroidManifest.xml','resources.arsc',sys.argv[2]} or name.startswith(('res/', 'META-INF/')),name
         b=apk.read(name)
+        if name == sys.argv[2] and sys.argv[3] == 'unsigned':
+            # A shared Cargo target can contain a local integration-test build.
+            for url in (b'https://auth.openai.com/api/accounts/authorize',
+                        b'https://auth.openai.com/api/accounts/oauth/token',
+                        b'https://api.openai.com/v1'):
+                if url not in b:
+                    raise SystemExit('Missing production ChatGPT endpoint. Rebuild in a clean target directory.')
+            if re.search(rb'http://127[.]0[.]0[.]1:[0-9]+/(?:api/accounts|v1)', b):
+                raise SystemExit('Test service found in release candidate.')
         assert not re.search(rb'(?:dex\n|cdex)[0-9]{3}\0|android[/\.]webkit[/\.]WebView',b),name
     print('Native single ABI only; no bytecode or WebView signature.')
 PY

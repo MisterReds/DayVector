@@ -2,6 +2,7 @@
 #[derive(Clone, PartialEq, Debug)]
 pub struct Item {
     pub key: String,
+    pub targets: Vec<planner_domain::PlanTarget>,
     pub title: String,
     pub text: String,
 }
@@ -9,13 +10,22 @@ pub struct Item {
 pub struct Draft {
     pub text: String,
     pub items: Vec<Item>,
+    pub file: Option<std::sync::Arc<crate::document::Document>>,
 }
 impl Draft {
+    pub fn targets(&self) -> impl Iterator<Item = &planner_domain::PlanTarget> {
+        self.items.iter().flat_map(|i| &i.targets)
+    }
     pub fn caption(&self) -> String {
-        match self.items.as_slice() {
+        let items = match self.items.as_slice() {
             [] => String::new(),
             [one] => one.title.clone(),
             [one, rest @ ..] => format!("{} · ещё {}", one.title, rest.len()),
+        };
+        match &self.file {
+            Some(f) if items.is_empty() => f.label.clone(),
+            Some(f) => format!("{} · {}", f.label, items),
+            None => items,
         }
     }
     pub fn message(&self, current: &[Item]) -> Result<String, &'static str> {
@@ -54,6 +64,7 @@ mod tests {
     fn note() -> Item {
         Item {
             key: "n1".into(),
+            targets: vec![],
             title: "Цель".into(),
             text: "Моя цель".into(),
         }
@@ -63,6 +74,7 @@ mod tests {
         let draft = Draft {
             text: "Что дальше?".into(),
             items: vec![note()],
+            file: None,
         };
         assert!(draft.message(&[]).is_err());
         let mut changed = note();
@@ -76,6 +88,7 @@ mod tests {
         let mut draft = Draft {
             text: " ".into(),
             items: vec![note()],
+            file: None,
         };
         assert!(draft.message(&[note()]).is_err());
         draft.text = "я".repeat(23999);

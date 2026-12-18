@@ -1,6 +1,11 @@
+#[path = "plan_ui.rs"]
+mod plan_ui;
+use super::super::chat_file;
 use super::{super::sync_credentials::Sealed, *};
 use crate::chat::{self, Pending, Profile};
 use crate::conversation::{context, Draft, Item, Turn};
+use plan_ui::Proposal;
+use planner_domain::PlanTarget;
 use std::{
     path::Path,
     sync::{
@@ -15,6 +20,9 @@ const STORAGE: &str = "Не удалось открыть сессию в Androi
 type R<T> = std::result::Result<T, &'static str>;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
+    Files,
+    Unfile,
+    Reject,
     Login,
     Logout,
     Model,
@@ -36,6 +44,7 @@ pub(super) enum Command {
 enum Panel {
     #[default]
     Feed,
+    Review,
     Models,
     Settings,
     ConfirmClear,
@@ -85,6 +94,7 @@ pub(super) struct Views {
     draft: GlobalRef,
     panel: Panel,
     options: Vec<Choice>,
+    review: Vec<GlobalRef>,
     follow: Option<(i32, i32)>,
     dirty: bool,
     scroll: Option<GlobalRef>,
@@ -108,7 +118,10 @@ impl Drop for Job {
 }
 #[derive(Default, Clone)]
 pub(super) struct Assistant {
+    pub(super) day: Option<i64>,
     job: Option<Rc<Job>>,
+    reader: Option<Rc<chat_file::Reader>>,
+    proposal: Option<Proposal>,
     history: Vec<Turn>,
     draft: Draft,
     pending: Option<Draft>,
@@ -181,6 +194,7 @@ impl Assistant {
         let stop = cancel.clone();
         let model = self.models.get(self.index).map(|m| m.0.clone());
         let history = context(&self.history);
+        let file = self.draft.file.clone();
         let (progress, deltas) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         drop(_lock);
@@ -215,6 +229,7 @@ impl Assistant {
                             &model.ok_or("Выбери модель.")?,
                             &history,
                             &question,
+                            file.as_deref(),
                             |s| {
                                 let _ = progress.send(s.into());
                             },
@@ -241,19 +256,40 @@ impl Assistant {
         Ok(())
     }
 }
-fn attachments(store: &Store) -> Result<Vec<Item>> {
+fn attachments(store: &Store, selected: Option<i64>) -> Result<Vec<Item>> {
     let now = time::now();
     let hidden = store.hidden_tasks()?;
     let tasks = store.tasks()?;
     let mut choices = Vec::new();
-    for (at, label) in [(now, "Сегодня"), (time::day(now)?.end_utc(), "Завтра")] {
+    let today = time::day(now)?;
+    let tomorrow = time::day(today.end_utc())?;
+    let mut dates = vec![
+        (today.start_utc(), "Сегодня".to_string()),
+        (tomorrow.start_utc(), "Завтра".into()),
+    ];
+    if let Some(at) = selected {
+        let date = time::day(at)?;
+        if date != today && date != tomorrow {
+            dates.insert(0, (date.start_utc(), time::format(at)?[..10].to_string()));
+        }
+    }
+    for (at, label) in dates {
         let day = time::day(at)?;
         let mut parts = Vec::new();
+        let mut targets = Vec::new();
         for block in store.blocks_between(day)? {
             if hidden.contains(&block.task_id) {
                 continue;
             }
             if let Some(t) = tasks.iter().find(|t| t.id == block.task_id) {
+                if !t.done {
+                    targets.push(PlanTarget {
+                        task_id: t.id.clone(),
+                        title: t.title.clone(),
+                        blocks: store.task_blocks(&t.id)?,
+                        block_id: Some(block.id.clone()),
+                    });
+                }
                 parts.push(format!(
                     "{}–{} {}{}",
                     time::clock(block.span.start_utc())?,
@@ -267,7 +303,8 @@ fn attachments(store: &Store) -> Result<Vec<Item>> {
             parts.sort();
             choices.push(Item {
                 key: format!("day-{}", day.start_utc()),
-                title: label.into(),
+                targets,
+                title: label.clone(),
                 text: format!("{} · {}\n{}", label, time::day_label(at)?, parts.join("\n")),
             });
         }
@@ -276,8 +313,25 @@ fn attachments(store: &Store) -> Result<Vec<Item>> {
         if n.allowed && !n.archived {
             choices.push(Item {
                 key: n.id,
+                targets: vec![],
                 title: n.content.title.clone(),
                 text: format!("«{}»\n{}", n.content.title, n.content.body),
+            });
+        }
+    }
+    let unplanned = store.unplanned_ids()?;
+    for t in &tasks {
+        if unplanned.contains(&t.id) {
+            choices.push(Item {
+                key: format!("task-{}", t.id),
+                title: t.title.clone(),
+                text: format!("Без времени · {}", t.title),
+                targets: vec![PlanTarget {
+                    task_id: t.id.clone(),
+                    title: t.title.clone(),
+                    blocks: vec![],
+                    block_id: None,
+                }],
             });
         }
     }
@@ -306,7 +360,7 @@ impl Assistant {
             answer: if self.partial.is_empty() {
                 "Пишет…".into()
             } else {
-                self.partial.clone()
+                crate::proposal::visible_text(&self.partial).into()
             },
         })
     }
@@ -334,7 +388,13 @@ impl Views {
         let empty = s.history.is_empty() && s.pending.is_none();
         let feed = self.panel == Panel::Feed;
         let settings = self.panel == Panel::Settings;
+        let review_title = format!(
+            "Проверить план · {}",
+            s.proposal.as_ref().map_or(0, |p| p.changes.len())
+        );
         let action = match self.panel {
+            Panel::Review => "Применить выбранное",
+            Panel::Feed if s.proposal.is_some() && !busy => review_title.as_str(),
             Panel::ConfirmClear => "Начать новый чат",
             Panel::ConfirmLogout => "Выйти из ChatGPT",
             Panel::Attach => "Готово",
@@ -344,6 +404,9 @@ impl Views {
         };
         for (id, yes) in [
             ("chat_feed", feed),
+            ("chat_reject", self.panel == Panel::Review),
+            ("chat_files", self.panel == Panel::Attach),
+            ("chat_file_bar", s.draft.file.is_some()),
             ("chat_panel", !feed),
             ("chat_welcome", empty),
             ("chat_login", !s.active && !busy),
@@ -362,6 +425,15 @@ impl Views {
             let v = view(env, a, root, id)?;
             visible(env, &v, yes)?;
         }
+        let with_file = s.draft.file.is_some();
+        for (id, plain, document) in [
+            ("chat_plan", "Спланировать день", "План по документу"),
+            ("chat_gap", "Перенести задачу", "Краткий пересказ"),
+            ("chat_steps", "Создать задачу", "Извлечь задачи"),
+        ] {
+            let btn = view(env, a, root, id)?;
+            button_text(env, &btn, if with_file { document } else { plain })?;
+        }
         let title = if !feed {
             "Ассистент".into()
         } else if let Some((_, name)) = s.models.get(s.index) {
@@ -372,13 +444,20 @@ impl Views {
         for (id, value) in [
             ("chat_model", title),
             ("chat_action", action.into()),
-            ("chat_preview", s.draft.caption()),
+            (
+                "chat_preview",
+                Draft {
+                    items: s.draft.items.clone(),
+                    ..Draft::default()
+                }
+                .caption(),
+            ),
         ] {
             let v = view(env, a, root, id)?;
             button_text(env, &v, &value)?;
         }
         for (id, enabled) in [
-            ("chat_send", ready && !busy),
+            ("chat_send", ready && !busy && s.reader.is_none()),
             ("chat_add", !busy),
             ("chat_model", feed && ready && !busy),
         ] {
@@ -393,7 +472,25 @@ impl Views {
                 )?;
             }
         }
-        dawn::field(env, a, root, "chat_status", &s.status)?;
+        let info = if s.reader.is_some() {
+            "Читаю файл…"
+        } else if !s.active && s.draft.file.is_some() && s.status.is_empty() {
+            "Файл выбран. Перед отправкой войди в ChatGPT."
+        } else {
+            &s.status
+        };
+        let status = view(env, a, root, "chat_status")?;
+        visible(env, &status, !info.is_empty())?;
+        set_text(env, &status, info)?;
+        if let Some(doc) = &s.draft.file {
+            dawn::field(
+                env,
+                a,
+                root,
+                "chat_filename",
+                &format!("В OpenAI · {}", doc.label),
+            )?;
+        }
         dawn::field(
             env,
             a,
@@ -401,6 +498,8 @@ impl Views {
             "chat_greeting",
             if login {
                 "Вход в ChatGPT"
+            } else if s.active && with_file {
+                "Что сделать с файлом?"
             } else if s.active {
                 "Что спланируем?"
             } else {
@@ -412,8 +511,10 @@ impl Views {
             a,
             root,
             "chat_intro",
-            if s.active {
-                "Выбери подсказку или задай свой вопрос.\nПланы и заметки — по кнопке «+»."
+            if s.active && with_file {
+                "При отправке OpenAI получит весь файл, включая метаданные."
+            } else if s.active {
+                "Выбери подсказку или задай свой вопрос.\nПрикрепи задачи кнопкой «+»."
             } else {
                 "Обсуди день с ChatGPT. Планы и заметки отправляются только по твоему выбору."
             },
@@ -526,6 +627,9 @@ impl Ui {
     ) -> Result<()> {
         use Command::*;
         for (id, c) in [
+            ("chat_files", Files),
+            ("chat_unfile", Unfile),
+            ("chat_reject", Reject),
             ("chat_login", Login),
             ("chat_model", Model),
             ("chat_back", Back),
@@ -568,6 +672,7 @@ impl Ui {
             viewport: 0,
             panel: Panel::Feed,
             options: Vec::new(),
+            review: Vec::new(),
             follow: None,
             dirty: false,
             scroll: None,
@@ -588,6 +693,7 @@ impl Ui {
         dawn::hide_keyboard(env, a)?;
         env.call_method(root, "requestFocus", "()Z", &[])?;
         v.options.clear();
+        v.review.clear();
         self.clicks.retain(|b| {
             !matches!(
                 b.action,
@@ -597,13 +703,30 @@ impl Ui {
         let list = view(env, a, root, "chat_options")?;
         env.call_method(&list, "removeAllViews", "()V", &[])?;
         let empty_hint = concat!(
-            "Пока нечего прикрепить. Запланируй блок на сегодня или завтра ",
-            "либо включи «Использовать в контексте ИИ» у записи в базе."
+            "В «Загрузках» выбери «Поделиться → DayVector · Ассистент». Откроется новый чат. Для задач добавь дело ",
+            "или включи «Использовать в контексте ИИ» у записи в базе."
         );
         let privacy=concat!("OpenAI получит вопрос, выбранные вложения и до четырёх последних пар реплик. ",
             "Вложения разовые, их содержание может остаться в ответах.\n\n",
-            "В чате видны последние 20 пар реплик до закрытия процесса. Ассистент не меняет задачи.");
+            "В чате видны последние 20 пар реплик до закрытия процесса. Только кнопка «Применить выбранное» меняет задачи.");
         let body = match panel {
+            Panel::Review=>{
+                if let Some(plan)=&s.proposal{
+                    for line in &plan.labels{
+                        env.with_local_frame(32,|env|->Result<()>{
+                            let row=inflate(env,a,"chat_choice")?;
+                            let check=named_ref(env,a,&row,"chat_check")?;
+                            set_text(env,check.as_obj(),line)?;
+                            let toggle=view(env,a,&row,"chat_expand")?;
+                            visible(env,&toggle,false)?;
+                            add(env,&list,&row)?;
+                            v.review.push(check);
+                            Ok(())
+                        })?;
+                    }
+                }
+                ("Изменения","Отметь нужные пункты. Время местное. Дедлайны останутся прежними.")
+            }
             Panel::Feed=>("",""),
             Panel::Models=>{
                 for(i,(_,name)) in s.models.iter().enumerate(){
@@ -622,7 +745,7 @@ impl Ui {
             Panel::ConfirmClear=>("Начать новый чат?","Переписка, черновик и вложения исчезнут из чата. Твои задачи и записи останутся в планировщике."),
             Panel::ConfirmLogout=>("Выйти из ChatGPT?","Переписка и черновик очистятся. Для следующего разговора понадобится вход через браузер."),
             Panel::Attach=>{
-                let items=match attachments(store){
+                let items=match attachments(store,s.day){
                     Ok(items)=>items,
                     Err(_)=>{s.status="Не удалось прочитать записи.".into();return v.render(env,a,s);}
                 };
@@ -642,7 +765,7 @@ impl Ui {
                         Ok(())
                     })?;
                 }
-                ("К сообщению", if v.options.is_empty(){empty_hint}else{"Выбери план или записи «Для ИИ». Отмеченный текст уйдёт в OpenAI только с этим вопросом."})
+                ("К сообщению", if v.options.is_empty(){empty_hint}else{"Выбери план, задачи или записи «Для ИИ». Для файла нажми «Поделиться → DayVector · Ассистент» в загрузках. Откроется новый чат."})
             }
         };
         dawn::field(env, a, root, "chat_heading", body.0)?;
@@ -661,7 +784,7 @@ impl Ui {
         &mut self,
         env: &mut JNIEnv,
         a: &JObject,
-        store: &Store,
+        store: &mut Store,
         c: Command,
     ) -> Result<()> {
         use Command::*;
@@ -675,6 +798,10 @@ impl Ui {
             if v.panel != Panel::Feed {
                 return self.panel(env, a, store, Panel::Feed);
             }
+            if self.history.clone().pop().is_none() {
+                env.call_method(a, "finish", "()V", &[])?;
+                return Ok(());
+            }
             return self.pop_page(env, a, store);
         }
         if let Some(job) = &s.job {
@@ -686,6 +813,36 @@ impl Ui {
         }
         s.status.clear();
         match c {
+            Files => {
+                let launch = (|| -> Result<()> {
+                    let action = env.new_string("android.intent.action.VIEW_DOWNLOADS")?;
+                    let intent = env.new_object(
+                        "android/content/Intent",
+                        "(Ljava/lang/String;)V",
+                        &[JValue::Object(&action)],
+                    )?;
+                    env.call_method(
+                        a,
+                        "startActivity",
+                        "(Landroid/content/Intent;)V",
+                        &[JValue::Object(&intent)],
+                    )?;
+                    Ok(())
+                })();
+                if launch.is_err() {
+                    let _ = env.exception_clear();
+                    s.status =
+                        "Открой «Файлы» и поделись документом с DayVector · Ассистент.".into();
+                }
+            }
+            Unfile => {
+                s.draft.file = None;
+            }
+            Reject => {
+                s.proposal = None;
+                s.status = "План отклонён. Ничего не изменено.".into();
+                return self.panel(env, a, store, Panel::Feed);
+            }
             Usage => {
                 if browse(env, a, "https://chatgpt.com/settings/usage").is_ok() {
                     return Ok(());
@@ -714,11 +871,41 @@ impl Ui {
             }
             Action => {
                 match v.panel {
+                    Panel::Review => {
+                        if let Some(p) = &s.proposal {
+                            match p.apply(env, &v.review, store) {
+                                Ok(count) => {
+                                    s.proposal = None;
+                                    s.status = format!("Сохранено изменений: {count}.");
+                                }
+                                Err(e) => {
+                                    s.status = e
+                                        .downcast_ref::<jni::errors::Error>()
+                                        .map(|_| "Не удалось прочитать выбор.".to_string())
+                                        .unwrap_or_else(|| {
+                                            let msg = e.to_string();
+                                            if msg.starts_with(|c: char| {
+                                                matches!(c, 'А'..='я' | 'Ё' | 'ё')
+                                            }) {
+                                                msg
+                                            } else {
+                                                "План не записан. Изменения отменены.".into()
+                                            }
+                                        });
+                                    return v.render(env, a, s);
+                                }
+                            }
+                        }
+                    }
+                    Panel::Feed if s.proposal.is_some() => {
+                        return self.panel(env, a, store, Panel::Review)
+                    }
                     Panel::ConfirmLogout => {
                         s.begin(env, a, path, Logout, String::new());
                     }
                     Panel::ConfirmClear => {
                         s.history.clear();
+                        s.proposal = None;
                         s.draft = Draft::default();
                         v.replace(env, s)?;
                         v.messages(env, a, s)?;
@@ -741,9 +928,14 @@ impl Ui {
             }
             Plan | Gap | Steps => {
                 let prompt = match c {
-                    Plan => "Помоги расставить приоритеты на день. С чего лучше начать?",
-                    Gap => "Когда в моём расписании есть свободные 30 минут?",
-                    _ => "Разбей на конкретные шаги задачу: ",
+                    Plan if s.draft.file.is_some()=>"Составь план дня по этому файлу. Предложи задачи с временем, уточни спорные даты.",
+                    Gap if s.draft.file.is_some()=>"Кратко перескажи файл, выдели главное и важные даты.",
+                    Steps if s.draft.file.is_some()=>"Извлеки из файла задачи. Предложи создать их, не выдумывай сроки.",
+                    Plan => {
+                        "Спланируй мой день. Предложи расписание с перерывами для выбранных задач."
+                    }
+                    Gap => "Перенеси задачу на ",
+                    _ => "Создай задачу ",
                 };
                 if s.draft.text.trim().is_empty() {
                     s.draft.text = prompt.into();
@@ -752,8 +944,9 @@ impl Ui {
                 }
                 v.replace(env, s)?;
                 if c != Steps
+                    && s.draft.file.is_none()
                     && s.draft.items.is_empty()
-                    && attachments(store).is_ok_and(|items| !items.is_empty())
+                    && attachments(store, s.day).is_ok_and(|items| !items.is_empty())
                 {
                     return self.panel(env, a, store, Panel::Attach);
                 }
@@ -763,14 +956,19 @@ impl Ui {
                 let current = if s.draft.items.is_empty() {
                     Ok(Vec::new())
                 } else {
-                    attachments(store)
+                    attachments(store, s.day)
                 };
                 match current
                     .map_err(|_| "Не удалось проверить вложения.")
                     .and_then(|items| s.draft.message(&items))
                 {
                     Ok(msg) => {
+                        let Ok(msg) = plan_ui::prompt(&s.draft, &msg) else {
+                            s.status = "Сократи список задач.".into();
+                            return v.render(env, a, s);
+                        };
                         if s.begin(env, a, path, Send, msg) {
+                            s.proposal = None;
                             s.pending = Some(std::mem::take(&mut s.draft));
                             s.partial.clear();
                             v.replace(env, s)?;
@@ -805,6 +1003,18 @@ impl Ui {
             v.position(env)?;
         }
         let s = &mut self.chat;
+        if let Some(result) = s.reader.as_ref().and_then(|r| r.poll()) {
+            s.reader = None;
+            match result {
+                Ok(file) => {
+                    s.draft.file = Some(Arc::new(file));
+                }
+                Err(msg) => s.status = msg.into(),
+            }
+            if let Some(v) = views {
+                v.render(env, a, s)?;
+            }
+        }
         let Some(job) = &s.job else { return Ok(()) };
         let before = s.partial.len();
         for chunk in job.deltas.try_iter() {
@@ -815,7 +1025,11 @@ impl Ui {
                 v.dirty = true;
                 v.answer.as_ref()
             }) {
-                set_text(env, answer.as_obj(), &s.partial)?;
+                set_text(
+                    env,
+                    answer.as_obj(),
+                    crate::proposal::visible_text(&s.partial),
+                )?;
             }
         }
         let result = match job.rx.try_recv() {
@@ -838,6 +1052,21 @@ impl Ui {
             }
             Ok(Outcome::Answer(answer)) => {
                 if let Some(q) = s.pending.take() {
+                    s.proposal = match Proposal::parse(&answer, &q) {
+                        Ok(p) => p,
+                        Err(msg) => {
+                            s.status = msg.into();
+                            None
+                        }
+                    };
+                    let shown = crate::proposal::visible_text(&answer).trim();
+                    let answer = if !shown.is_empty() {
+                        shown.to_string()
+                    } else if s.proposal.is_some() {
+                        "Предложение готово. Выбери, что применить.".into()
+                    } else {
+                        "Попроси уточнить предложение.".into()
+                    };
                     s.history.push(Turn {
                         caption: q.caption(),
                         question: q.text,
@@ -893,5 +1122,17 @@ impl Ui {
             v.render(env, a, s)?;
         }
         Ok(())
+    }
+}
+
+impl Ui {
+    pub(in crate::android) fn open_chat_file(&mut self, input: Result<chat_file::Reader>) {
+        match input {
+            Ok(reader) => self.chat.reader = Some(Rc::new(reader)),
+            Err(_) => {
+                self.chat.status =
+                    "Выбери локальный файл в «Загрузках» и поделись им с ассистентом.".into()
+            }
+        }
     }
 }

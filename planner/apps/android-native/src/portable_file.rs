@@ -64,7 +64,7 @@ fn string(env: &mut JNIEnv<'_>, value: JObject<'_>) -> Result<Option<String>> {
     Ok(Some(env.get_string(&JString::from(value))?.into()))
 }
 
-fn resolver<'a>(env: &mut JNIEnv<'a>, activity: &JObject<'_>) -> Result<JObject<'a>> {
+pub(super) fn resolver<'a>(env: &mut JNIEnv<'a>, activity: &JObject<'_>) -> Result<JObject<'a>> {
     Ok(env
         .call_method(
             activity,
@@ -111,55 +111,7 @@ impl Import {
                 .l()?,
             _ => return Ok(None),
         };
-        if uri.is_null() || !env.is_instance_of(&uri, "android/net/Uri")? {
-            return Err("В «Файлах» поделись одним файлом .json или .txt, не текстом.".into());
-        }
-        // No intent-supplied path, HTTP handoff, raw file URI or third-party provider.
-        // A local copy in Downloads works through the stock device files providers.
-        let scheme = env
-            .call_method(&uri, "getScheme", "()Ljava/lang/String;", &[])?
-            .l()?;
-        let authority = env
-            .call_method(&uri, "getAuthority", "()Ljava/lang/String;", &[])?
-            .l()?;
-        if string(env, scheme)?.as_deref() != Some("content")
-            || !matches!(
-                string(env, authority)?.as_deref(),
-                Some(
-                    "media"
-                        | "com.android.externalstorage.documents"
-                        | "com.android.providers.downloads.documents"
-                        | "com.android.providers.media.documents"
-                )
-            )
-        {
-            return Err(
-                "Сохрани файл в «Загрузки» и поделись локальной копией через «Файлы».".into(),
-            );
-        }
-        let pid = env
-            .call_static_method("android/os/Process", "myPid", "()I", &[])?
-            .i()?;
-        let uid = env
-            .call_static_method("android/os/Process", "myUid", "()I", &[])?
-            .i()?;
-        let flags = env.call_method(&intent, "getFlags", "()I", &[])?.i()?;
-        let granted = env
-            .call_method(
-                activity,
-                "checkUriPermission",
-                "(Landroid/net/Uri;III)I",
-                &[
-                    JValue::Object(&uri),
-                    JValue::Int(pid),
-                    JValue::Int(uid),
-                    JValue::Int(1),
-                ],
-            )?
-            .i()?;
-        if flags & 1 == 0 || granted != 0 {
-            return Err("Приложение «Файлы» не передало право чтения выбранного файла.".into());
-        }
+        verify_grant(env, activity, &intent, &uri)?;
         let cancel = env.new_object("android/os/CancellationSignal", "()V", &[])?;
         let cancelled = env.new_global_ref(cancel)?;
         let worker_cancel = cancelled.clone();
@@ -235,7 +187,7 @@ impl Import {
     }
 }
 
-fn owned_file(env: &mut JNIEnv<'_>, desc: &JObject<'_>) -> Result<File> {
+pub(super) fn owned_file(env: &mut JNIEnv<'_>, desc: &JObject<'_>) -> Result<File> {
     if desc.is_null() {
         return Err("No descriptor".into());
     }
@@ -399,4 +351,60 @@ fn write_download(env: &mut JNIEnv<'_>, resolver: &JObject<'_>, bytes: &[u8]) ->
         );
     }
     written
+}
+
+pub(super) fn verify_grant(
+    env: &mut JNIEnv,
+    activity: &JObject,
+    intent: &JObject,
+    uri: &JObject,
+) -> Result<()> {
+    if uri.is_null() || !env.is_instance_of(uri, "android/net/Uri")? {
+        return Err("В «Файлах» поделись одним локальным файлом.".into());
+    }
+    // No intent-supplied path, HTTP handoff, raw file URI or third-party provider.
+    // A local copy in Downloads works through the stock device files providers.
+    let scheme = env
+        .call_method(&uri, "getScheme", "()Ljava/lang/String;", &[])?
+        .l()?;
+    let authority = env
+        .call_method(&uri, "getAuthority", "()Ljava/lang/String;", &[])?
+        .l()?;
+    if string(env, scheme)?.as_deref() != Some("content")
+        || !matches!(
+            string(env, authority)?.as_deref(),
+            Some(
+                "media"
+                    | "com.android.externalstorage.documents"
+                    | "com.android.providers.downloads.documents"
+                    | "com.android.providers.media.documents"
+            )
+        )
+    {
+        return Err("Сохрани файл в «Загрузки» и поделись локальной копией через «Файлы».".into());
+    }
+    let pid = env
+        .call_static_method("android/os/Process", "myPid", "()I", &[])?
+        .i()?;
+    let uid = env
+        .call_static_method("android/os/Process", "myUid", "()I", &[])?
+        .i()?;
+    let flags = env.call_method(&intent, "getFlags", "()I", &[])?.i()?;
+    let granted = env
+        .call_method(
+            activity,
+            "checkUriPermission",
+            "(Landroid/net/Uri;III)I",
+            &[
+                JValue::Object(uri),
+                JValue::Int(pid),
+                JValue::Int(uid),
+                JValue::Int(1),
+            ],
+        )?
+        .i()?;
+    if flags & 1 == 0 || granted != 0 {
+        return Err("Приложение «Файлы» не передало право чтения выбранного файла.".into());
+    }
+    Ok(())
 }

@@ -123,3 +123,27 @@ pub struct CardDraft {
     pub checklist: Vec<ChecklistDraft>,
     pub parent_id: Option<String>,
 }
+
+/// Local snapshot. The assistant only receives a per-request reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanTarget {
+    pub task_id: String,
+    pub title: String,
+    pub blocks: Vec<TimeBlock>,
+    /// None is valid only for a task without blocks.
+    pub block_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanChange {
+    Create { title: String, span: Option<TimeSpan> },
+    Schedule { target: PlanTarget, span: TimeSpan },
+}
+impl PlanChange {
+    pub fn span(&self) -> Option<TimeSpan> {
+        match self {
+            Self::Create { span, .. } => *span,
+            Self::Schedule { span, .. } => Some(*span),
+        }
+    }
+}

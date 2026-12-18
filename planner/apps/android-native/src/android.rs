@@ -1,3 +1,5 @@
+#[path="chat_file.rs"]
+mod chat_file;
 #[path = "grid.rs"]
 mod grid;
 #[path = "mod_file.rs"]
@@ -118,7 +120,12 @@ impl State {
             ui: screens::Ui::with_private_dir(internal),
             file_import: None,
         });
-        let page = match portable_file::Import::begin(&mut env, &object) {
+        let page = if chat_file::is_chat(&mut env,&object)? {
+            let input=chat_file::start(&mut env,&object);
+            if input.is_err(){let _=env.exception_clear();}
+            state.ui.open_chat_file(input);
+            screens::Page::Chat
+        }else{match portable_file::Import::begin(&mut env, &object) {
             Ok(Some(reader)) => {
                 state.ui.receive_transfer(Ok(reader));
                 screens::Page::Transfer
@@ -150,7 +157,7 @@ impl State {
                     screens::Page::Mods
                 }
             },
-        };
+        }};
         state.ui.show(&mut env, &object, &state.store, page)?;
         Ok(state)
     }

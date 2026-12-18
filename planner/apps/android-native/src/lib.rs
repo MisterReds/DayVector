@@ -16,3 +16,8 @@ mod chat;
 
 #[cfg(any(target_os = "android", test))]
 mod conversation;
+
+#[cfg(any(target_os = "android", test))]
+mod proposal;
+#[cfg(any(target_os = "android", test))]
+mod document;
