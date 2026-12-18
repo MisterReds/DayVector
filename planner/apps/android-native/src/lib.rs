@@ -13,3 +13,6 @@ mod startup;
 
 #[cfg(any(target_os = "android", test))]
 mod chat;
+
+#[cfg(any(target_os = "android", test))]
+mod conversation;

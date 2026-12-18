@@ -1,0 +1,8 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingVertical="10dp">
+    <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="end" android:layout_marginStart="34dp" android:orientation="vertical" android:background="@drawable/chat_bubble" android:paddingHorizontal="15dp" android:paddingVertical="11dp">
+        <TextView android:id="@+id/chat_caption" style="@style/ChatLabel" android:textColor="#08635B" android:paddingBottom="3dp" android:textStyle="bold"/>
+        <TextView android:id="@+id/chat_question" style="@style/PlannerBody" android:textColor="@color/planner_text" android:textIsSelectable="true" android:lineSpacingExtra="3dp"/>
+    </LinearLayout>
+    <TextView style="@style/ChatLabel" android:text="ChatGPT" android:textStyle="bold" android:textColor="#08635B" android:layout_marginTop="18dp" android:drawableStart="@drawable/ico_day" android:drawablePadding="8dp" android:gravity="center_vertical"/>
+    <TextView android:id="@+id/chat_answer" style="@style/PlannerBody" android:paddingVertical="8dp" android:textColor="@color/planner_text" android:textIsSelectable="true" android:lineSpacingExtra="4dp"/>
+</LinearLayout>

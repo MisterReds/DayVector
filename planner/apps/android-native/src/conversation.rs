@@ -1,0 +1,98 @@
+//! Compose the request separately from the transcript. Attachments are one-shot.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Item {
+    pub key: String,
+    pub title: String,
+    pub text: String,
+}
+#[derive(Default, Clone)]
+pub struct Draft {
+    pub text: String,
+    pub items: Vec<Item>,
+}
+impl Draft {
+    pub fn caption(&self) -> String {
+        match self.items.as_slice() {
+            [] => String::new(),
+            [one] => one.title.clone(),
+            [one, rest @ ..] => format!("{} · ещё {}", one.title, rest.len()),
+        }
+    }
+    pub fn message(&self, current: &[Item]) -> Result<String, &'static str> {
+        if self.text.trim().is_empty() {
+            return Err("Напиши вопрос перед отправкой.");
+        }
+        let mut msg = self.text.trim().to_string();
+        for item in &self.items {
+            if !current.contains(item) {
+                return Err("Данные изменились. Открой вложения и выбери их снова.");
+            }
+            msg.push_str("\n\n");
+            msg.push_str(&item.text);
+        }
+        if msg.len() > 48000 {
+            return Err("Вопрос с вложениями больше 48 КБ. Сократи текст или убери вложение.");
+        }
+        Ok(msg)
+    }
+}
+#[derive(Clone)]
+pub struct Turn {
+    pub question: String,
+    pub caption: String,
+    pub answer: String,
+}
+pub fn context(history: &[Turn]) -> Vec<(String, String)> {
+    history[history.len().saturating_sub(4)..]
+        .iter()
+        .map(|t| (t.question.clone(), t.answer.clone()))
+        .collect()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn note() -> Item {
+        Item {
+            key: "n1".into(),
+            title: "Цель".into(),
+            text: "Моя цель".into(),
+        }
+    }
+    #[test]
+    fn require_current_permission_and_content() {
+        let draft = Draft {
+            text: "Что дальше?".into(),
+            items: vec![note()],
+        };
+        assert!(draft.message(&[]).is_err());
+        let mut changed = note();
+        changed.text.push('!');
+        assert!(draft.message(&[changed]).is_err());
+        assert_eq!(draft.message(&[note()]).unwrap(), "Что дальше?\n\nМоя цель");
+        assert_eq!(draft.text, "Что дальше?");
+    }
+    #[test]
+    fn limit_includes_all_attachments() {
+        let mut draft = Draft {
+            text: " ".into(),
+            items: vec![note()],
+        };
+        assert!(draft.message(&[note()]).is_err());
+        draft.text = "я".repeat(23999);
+        assert!(draft.message(&[note()]).is_err());
+    }
+    #[test]
+    fn only_four_recent_pairs_without_attachments() {
+        let turns: Vec<_> = (1..=7)
+            .map(|i| Turn {
+                question: i.to_string(),
+                caption: "Private".into(),
+                answer: "Ok".into(),
+            })
+            .collect();
+        assert_eq!(
+            context(&turns),
+            ["4", "5", "6", "7"].map(|n| (n.to_owned(), "Ok".into()))
+        );
+    }
+}

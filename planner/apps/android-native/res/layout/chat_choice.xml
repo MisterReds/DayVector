@@ -1,0 +1,13 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:paddingBottom="8dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:background="@drawable/chat_tile" android:paddingHorizontal="8dp">
+        <CheckBox android:id="@+id/chat_check" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:padding="12dp" android:minHeight="56dp" android:buttonTint="#087567"
+            android:textColor="@color/planner_text" android:textSize="16sp" android:lineSpacingExtra="3dp"/>
+        <ToggleButton android:id="@+id/chat_expand" style="@style/PlannerTabButton" android:layout_width="match_parent"
+            android:layout_height="48dp" android:textColor="#08635B" android:textSize="15sp" android:textAllCaps="false"
+            android:textOn="Показать полностью" android:textOff="Показать полностью"/>
+    </LinearLayout>
+</LinearLayout>

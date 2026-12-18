@@ -176,7 +176,7 @@ struct Card {
 #[derive(Default)]
 pub struct Ui {
     chat: chat_ui::Assistant,
-    composer: Option<GlobalRef>,
+    chat_views: Option<chat_ui::Views>,
     page: Page,
     refresh_at: i64,
     archive_new: Option<GlobalRef>,

@@ -1,5 +1,6 @@
 use super::{super::sync_credentials::Sealed, *};
 use crate::chat::{self, Pending, Profile};
+use crate::conversation::{context, Draft, Item, Turn};
 use std::{
     path::Path,
     sync::{
@@ -15,15 +16,79 @@ type R<T> = std::result::Result<T, &'static str>;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
     Login,
-    Cancel,
     Logout,
     Model,
+    Select(usize),
+    Expand(usize),
+    More,
     Clear,
-    Day,
-    Notes,
+    Add,
+    Remove,
+    Plan,
+    Gap,
+    Steps,
+    Action,
     Send,
     Usage,
     Back,
+}
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Panel {
+    #[default]
+    Feed,
+    Models,
+    Settings,
+    ConfirmClear,
+    ConfirmLogout,
+    Attach,
+}
+struct Choice {
+    item: Item,
+    check: GlobalRef,
+    toggle: GlobalRef,
+    expanded: bool,
+}
+impl Choice {
+    fn display(&self, env: &mut JNIEnv) -> Result<()> {
+        let short = self
+            .item
+            .text
+            .lines()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .chars()
+            .take(110)
+            .collect::<String>();
+        let long = short != self.item.text;
+        visible(env, self.toggle.as_obj(), long)?;
+        if !long || self.expanded {
+            set_text(env, self.check.as_obj(), &self.item.text)?;
+        } else {
+            set_text(env, self.check.as_obj(), &format!("{short}…"))?;
+        }
+        button_text(
+            env,
+            self.toggle.as_obj(),
+            if self.expanded {
+                "Свернуть"
+            } else {
+                "Показать полностью"
+            },
+        )
+    }
+}
+pub(super) struct Views {
+    root: GlobalRef,
+    feed: GlobalRef,
+    viewport: i32,
+    draft: GlobalRef,
+    panel: Panel,
+    options: Vec<Choice>,
+    follow: Option<(i32, i32)>,
+    dirty: bool,
+    scroll: Option<GlobalRef>,
+    answer: Option<GlobalRef>,
 }
 enum Outcome {
     Models(Vec<(String, String)>),
@@ -32,6 +97,7 @@ enum Outcome {
 }
 struct Job {
     rx: Receiver<R<Outcome>>,
+    deltas: Receiver<String>,
     cancel: Arc<AtomicBool>,
     command: Command,
 }
@@ -43,8 +109,10 @@ impl Drop for Job {
 #[derive(Default, Clone)]
 pub(super) struct Assistant {
     job: Option<Rc<Job>>,
-    history: Vec<(String, String)>,
-    draft: String,
+    history: Vec<Turn>,
+    draft: Draft,
+    pending: Option<Draft>,
+    partial: String,
     status: String,
     models: Vec<(String, String)>,
     index: usize,
@@ -86,7 +154,14 @@ fn browse(env: &mut JNIEnv, a: &JObject, url: &str) -> Result<()> {
     Ok(())
 }
 impl Assistant {
-    fn start(&mut self, env: &mut JNIEnv, a: &JObject, path: PathBuf, cmd: Command) -> R<()> {
+    fn start(
+        &mut self,
+        env: &mut JNIEnv,
+        a: &JObject,
+        path: PathBuf,
+        cmd: Command,
+        question: String,
+    ) -> R<()> {
         let _lock = ACCESS
             .try_lock()
             .map_err(|_| "Дождись завершения предыдущего запроса.")?;
@@ -105,8 +180,8 @@ impl Assistant {
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let model = self.models.get(self.index).map(|m| m.0.clone());
-        let history = self.history.clone();
-        let question = self.draft.clone();
+        let history = context(&self.history);
+        let (progress, deltas) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         drop(_lock);
         std::thread::Builder::new()
@@ -140,6 +215,9 @@ impl Assistant {
                             &model.ok_or("Выбери модель.")?,
                             &history,
                             &question,
+                            |s| {
+                                let _ = progress.send(s.into());
+                            },
                         )?));
                     }
                     Ok(Outcome::Models(profile.models(&http)?))
@@ -149,12 +227,13 @@ impl Assistant {
             .map_err(|_| "Не удалось запустить запрос.")?;
         self.job = Some(Rc::new(Job {
             rx,
+            deltas,
             cancel,
             command: cmd,
         }));
         self.status = match cmd {
             Command::Login => "Подтверди вход в браузере и вернись сюда.",
-            Command::Send => "ChatGPT готовит ответ…",
+            Command::Send => "",
             Command::Logout => "Завершаю сеанс…",
             _ => "Загружаю модели…",
         }
@@ -162,13 +241,15 @@ impl Assistant {
         Ok(())
     }
 }
-fn attachment(store: &Store, cmd: Command) -> Result<String> {
-    let mut parts = Vec::new();
-    if cmd == Command::Day {
-        let now = time::now();
-        let hidden = store.hidden_tasks()?;
-        let tasks = store.tasks()?;
-        for block in store.blocks_between(time::day(now)?)? {
+fn attachments(store: &Store) -> Result<Vec<Item>> {
+    let now = time::now();
+    let hidden = store.hidden_tasks()?;
+    let tasks = store.tasks()?;
+    let mut choices = Vec::new();
+    for (at, label) in [(now, "Сегодня"), (time::day(now)?.end_utc(), "Завтра")] {
+        let day = time::day(at)?;
+        let mut parts = Vec::new();
+        for block in store.blocks_between(day)? {
             if hidden.contains(&block.task_id) {
                 continue;
             }
@@ -183,19 +264,258 @@ fn attachment(store: &Store, cmd: Command) -> Result<String> {
             }
         }
         if !parts.is_empty() {
-            parts.insert(0, format!("План на сегодня · {}", time::day_label(now)?));
-        }
-    } else {
-        for n in store.entries(EntryFilter::Allowed, "")? {
-            if n.allowed && !n.archived {
-                parts.push(format!("Заметка «{}»\n{}", n.content.title, n.content.body));
-                if parts.last().unwrap().len() > 48000 {
-                    break;
-                }
-            }
+            parts.sort();
+            choices.push(Item {
+                key: format!("day-{}", day.start_utc()),
+                title: label.into(),
+                text: format!("{} · {}\n{}", label, time::day_label(at)?, parts.join("\n")),
+            });
         }
     }
-    Ok(parts.join("\n"))
+    for n in store.entries(EntryFilter::Allowed, "")? {
+        if n.allowed && !n.archived {
+            choices.push(Item {
+                key: n.id,
+                title: n.content.title.clone(),
+                text: format!("«{}»\n{}", n.content.title, n.content.body),
+            });
+        }
+    }
+    Ok(choices)
+}
+impl Assistant {
+    fn begin(
+        &mut self,
+        env: &mut JNIEnv,
+        a: &JObject,
+        path: PathBuf,
+        cmd: Command,
+        question: String,
+    ) -> bool {
+        if let Err(msg) = self.start(env, a, path, cmd, question) {
+            let _ = env.exception_clear();
+            self.status = msg.into();
+            return false;
+        }
+        true
+    }
+    fn pending_turn(&self) -> Option<Turn> {
+        self.pending.as_ref().map(|q| Turn {
+            question: q.text.clone(),
+            caption: q.caption(),
+            answer: if self.partial.is_empty() {
+                "Пишет…".into()
+            } else {
+                self.partial.clone()
+            },
+        })
+    }
+}
+impl Views {
+    fn capture(&self, env: &mut JNIEnv, s: &mut Assistant) -> Result<()> {
+        s.draft.text = text(env, &self.draft)?;
+        Ok(())
+    }
+    fn replace(&self, env: &mut JNIEnv, s: &Assistant) -> Result<()> {
+        set_text(env, self.draft.as_obj(), &s.draft.text)?;
+        int(
+            env,
+            self.draft.as_obj(),
+            "setSelection",
+            s.draft.text.encode_utf16().count() as i32,
+        )
+    }
+    fn render(&self, env: &mut JNIEnv, a: &JObject, s: &Assistant) -> Result<()> {
+        use Command::*;
+        let root = self.root.as_obj();
+        let busy = s.job.is_some();
+        let login = s.job.as_ref().is_some_and(|j| j.command == Login);
+        let ready = !s.models.is_empty() && s.active;
+        let empty = s.history.is_empty() && s.pending.is_none();
+        let feed = self.panel == Panel::Feed;
+        let settings = self.panel == Panel::Settings;
+        let action = match self.panel {
+            Panel::ConfirmClear => "Начать новый чат",
+            Panel::ConfirmLogout => "Выйти из ChatGPT",
+            Panel::Attach => "Готово",
+            Panel::Feed if login => "Отменить вход",
+            Panel::Feed if !busy && s.active && !ready => "Повторить загрузку моделей",
+            _ => "",
+        };
+        for (id, yes) in [
+            ("chat_feed", feed),
+            ("chat_panel", !feed),
+            ("chat_welcome", empty),
+            ("chat_login", !s.active && !busy),
+            ("chat_privacy", !s.active && !busy),
+            ("chat_starters", ready && !busy && s.draft.text.is_empty()),
+            ("chat_intro", !busy),
+            ("chat_clear", feed && s.active && !busy),
+            ("chat_more", feed && !busy),
+            ("chat_usage", settings && s.active),
+            ("chat_logout", settings && s.active),
+            ("chat_action", !action.is_empty()),
+            ("chat_status", !s.status.is_empty()),
+            ("chat_composer", feed && s.active && !login),
+            ("chat_attached", !s.draft.items.is_empty()),
+        ] {
+            let v = view(env, a, root, id)?;
+            visible(env, &v, yes)?;
+        }
+        let title = if !feed {
+            "Ассистент".into()
+        } else if let Some((_, name)) = s.models.get(s.index) {
+            format!("{name}  ⌄")
+        } else {
+            "Ассистент".into()
+        };
+        for (id, value) in [
+            ("chat_model", title),
+            ("chat_action", action.into()),
+            ("chat_preview", s.draft.caption()),
+        ] {
+            let v = view(env, a, root, id)?;
+            button_text(env, &v, &value)?;
+        }
+        for (id, enabled) in [
+            ("chat_send", ready && !busy),
+            ("chat_add", !busy),
+            ("chat_model", feed && ready && !busy),
+        ] {
+            let v = view(env, a, root, id)?;
+            set_bool(env, &v, "setEnabled", enabled)?;
+            if id != "chat_model" {
+                env.call_method(
+                    &v,
+                    "setAlpha",
+                    "(F)V",
+                    &[JValue::Float(if enabled { 1.0 } else { 0.45 })],
+                )?;
+            }
+        }
+        dawn::field(env, a, root, "chat_status", &s.status)?;
+        dawn::field(
+            env,
+            a,
+            root,
+            "chat_greeting",
+            if login {
+                "Вход в ChatGPT"
+            } else if s.active {
+                "Что спланируем?"
+            } else {
+                "Ассистент DayVector"
+            },
+        )?;
+        dawn::field(
+            env,
+            a,
+            root,
+            "chat_intro",
+            if s.active {
+                "Выбери подсказку или задай свой вопрос.\nПланы и заметки — по кнопке «+»."
+            } else {
+                "Обсуди день с ChatGPT. Планы и заметки отправляются только по твоему выбору."
+            },
+        )?;
+        Ok(())
+    }
+    fn messages(&mut self, env: &mut JNIEnv, a: &JObject, s: &Assistant) -> Result<()> {
+        let list = view(env, a, self.root.as_obj(), "chat_messages")?;
+        env.call_method(&list, "removeAllViews", "()V", &[])?;
+        self.answer = None;
+        self.scroll = None;
+        self.follow = None;
+        let pending = s.pending_turn();
+        for turn in s.history.iter().chain(pending.iter()) {
+            env.with_local_frame(40, |env| -> Result<()> {
+                let row = inflate(env, a, "chat_turn")?;
+                let caption = view(env, a, &row, "chat_caption")?;
+                visible(env, &caption, !turn.caption.is_empty())?;
+                set_text(env, &caption, &turn.caption)?;
+                dawn::field(env, a, &row, "chat_question", &turn.question)?;
+                let answer = named_ref(env, a, &row, "chat_answer")?;
+                set_text(env, answer.as_obj(), &turn.answer)?;
+                add(env, &list, &row)?;
+                self.scroll = Some(env.new_global_ref(row)?);
+                self.answer = Some(answer);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+    fn position(&mut self, env: &mut JNIEnv) -> Result<()> {
+        if self.panel != Panel::Feed || self.answer.is_none() {
+            return Ok(());
+        }
+        let feed = self.feed.clone();
+        let viewport = env.call_method(&feed, "getHeight", "()I", &[])?.i()?;
+        if viewport <= 0 {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.viewport, viewport);
+        if previous > viewport && self.scroll.is_none() {
+            // The IME or a growing composer took space from the transcript.
+            // Preserve the bottom only if the reader was already there.
+            let content = env
+                .call_method(
+                    &feed,
+                    "getChildAt",
+                    "(I)Landroid/view/View;",
+                    &[JValue::Int(0)],
+                )?
+                .l()?;
+            let height = env.call_method(content, "getHeight", "()I", &[])?.i()?;
+            let y = env.call_method(&feed, "getScrollY", "()I", &[])?.i()?;
+            if y + previous >= height - 1 {
+                self.follow = None;
+                env.call_method(
+                    &feed,
+                    "scrollTo",
+                    "(II)V",
+                    &[JValue::Int(0), JValue::Int(height)],
+                )?;
+            }
+        }
+        // Follow until the new question is visible. Never move the reader past
+        // the beginning of a long answer or override manual scrolling.
+        let Some(row) = self.scroll.as_ref() else {
+            if self.dirty {
+                self.dirty = false;
+                if let Some((old, target)) = self.follow.take() {
+                    if env.call_method(&feed, "getScrollY", "()I", &[])?.i()? == old {
+                        self.scroll_toward(env, feed.as_obj(), target)?;
+                    }
+                }
+            }
+            return Ok(());
+        };
+        let height = env.call_method(row, "getHeight", "()I", &[])?.i()?;
+        if height == 0 {
+            return Ok(());
+        }
+        let top = env.call_method(row, "getTop", "()I", &[])?.i()?;
+
+        let offset = if let Some(answer) = &self.answer {
+            let y = env.call_method(answer, "getTop", "()I", &[])?.i()?;
+            (y - viewport / 2).max(0)
+        } else {
+            0
+        };
+        self.scroll = None;
+        self.scroll_toward(env, feed.as_obj(), top + offset)
+    }
+    fn scroll_toward(&mut self, env: &mut JNIEnv, feed: &JObject, target: i32) -> Result<()> {
+        env.call_method(
+            feed,
+            "scrollTo",
+            "(II)V",
+            &[JValue::Int(0), JValue::Int(target)],
+        )?;
+        let y = env.call_method(feed, "getScrollY", "()I", &[])?.i()?;
+        self.follow = (y < target).then_some((y, target));
+        Ok(())
+    }
 }
 impl Ui {
     pub(super) fn build_chat(
@@ -209,22 +529,31 @@ impl Ui {
             ("chat_login", Login),
             ("chat_model", Model),
             ("chat_back", Back),
-            ("chat_notes", Notes),
-            ("chat_day", Day),
+            ("chat_more", More),
+            ("chat_action", Action),
+            ("chat_preview", Add),
+            ("chat_remove", Remove),
+            ("chat_add", Add),
             ("chat_clear", Clear),
             ("chat_send", Send),
-            ("chat_cancel", Cancel),
             ("chat_logout", Logout),
             ("chat_usage", Usage),
+            ("chat_plan", Plan),
+            ("chat_gap", Gap),
+            ("chat_steps", Steps),
         ] {
-            self.bind(env, a, root, id, Action::Chat(c))?;
+            self.bind(env, a, root, id, super::Action::Chat(c))?;
         }
         let s = &mut self.chat;
+        let path = self.private_dir.join("assistant.sealed");
         if !s.loaded && s.job.is_none() {
-            match load(env, &self.private_dir.join("assistant.sealed")) {
+            match load(env, &path) {
                 Ok(profile) => {
                     s.active = profile.active();
                     s.loaded = true;
+                    if s.active && s.models.is_empty() {
+                        s.begin(env, a, path, Model, String::new());
+                    }
                 }
                 Err(msg) => {
                     let _ = env.exception_clear();
@@ -232,71 +561,101 @@ impl Ui {
                 }
             }
         }
-        let busy = s.job.is_some();
-        let ready = s.active && !s.models.is_empty();
-        let login = s.job.as_ref().is_some_and(|j| j.command == Login);
-        for (id, show) in [
-            ("chat_cancel", login),
-            ("chat_hint", s.history.is_empty()),
-            ("chat_history", !s.history.is_empty()),
-            ("chat_intro", !busy && !s.active),
-            ("chat_usage", s.active),
-            ("chat_logout", s.active && !busy),
-            ("chat_model", ready && !busy),
-            (
-                "chat_clear",
-                !busy && (!s.history.is_empty() || !s.draft.is_empty()),
-            ),
-        ] {
-            let v = view(env, a, root, id)?;
-            visible(env, &v, show)?;
-        }
-        let send = view(env, a, root, "chat_send")?;
-        if !s.active {
-            visible(env, &send, false)?;
-        } else if !ready && !busy {
-            button_text(env, &send, "Загрузить модели")?;
-        }
-        let model = view(env, a, root, "chat_model")?;
-        button_text(
-            env,
-            &model,
-            &s.models
-                .get(s.index)
-                .map(|m| format!("{} · сменить", m.1))
-                .unwrap_or_else(|| "Загрузить модели".into()),
-        )?;
-        let status = view(env, a, root, "chat_status")?;
-        visible(env, &status, !s.status.is_empty())?;
-        set_text(env, &status, &s.status)?;
-        let history = view(env, a, root, "chat_history")?;
-        let conversation = s
-            .history
-            .iter()
-            .rev()
-            .map(|(q, r)| format!("ChatGPT\n{r}\n\nВы\n{q}"))
-            .collect::<Vec<_>>()
-            .join("\n\n— — —\n\n");
-        set_text(env, &history, &conversation)?;
-        let draft = named_ref(env, a, root, "chat_draft")?;
-        set_text(env, draft.as_obj(), &s.draft)?;
-        int(
-            env,
-            draft.as_obj(),
-            "setSelection",
-            s.draft.encode_utf16().count() as i32,
-        )?;
-        self.composer = Some(draft);
-        for id in ["chat_draft", "chat_day", "chat_notes", "chat_send"] {
-            let v = view(env, a, root, id)?;
-            set_bool(
-                env,
-                &v,
-                "setEnabled",
-                !busy && (id != "chat_send" || s.active),
-            )?;
-        }
+        let mut v = Views {
+            root: env.new_global_ref(root)?,
+            draft: named_ref(env, a, root, "chat_draft")?,
+            feed: named_ref(env, a, root, "chat_feed")?,
+            viewport: 0,
+            panel: Panel::Feed,
+            options: Vec::new(),
+            follow: None,
+            dirty: false,
+            scroll: None,
+            answer: None,
+        };
+        v.replace(env, s)?;
+        v.messages(env, a, s)?;
+        v.render(env, a, s)?;
+        self.chat_views = Some(v);
         Ok(())
+    }
+    fn panel(&mut self, env: &mut JNIEnv, a: &JObject, store: &Store, panel: Panel) -> Result<()> {
+        let Some(v) = &mut self.chat_views else {
+            return Ok(());
+        };
+        let s = &mut self.chat;
+        let root = v.root.as_obj();
+        dawn::hide_keyboard(env, a)?;
+        env.call_method(root, "requestFocus", "()Z", &[])?;
+        v.options.clear();
+        self.clicks.retain(|b| {
+            !matches!(
+                b.action,
+                Action::Chat(Command::Select(_) | Command::Expand(_))
+            )
+        });
+        let list = view(env, a, root, "chat_options")?;
+        env.call_method(&list, "removeAllViews", "()V", &[])?;
+        let empty_hint = concat!(
+            "Пока нечего прикрепить. Запланируй блок на сегодня или завтра ",
+            "либо включи «Использовать в контексте ИИ» у записи в базе."
+        );
+        let privacy=concat!("OpenAI получит вопрос, выбранные вложения и до четырёх последних пар реплик. ",
+            "Вложения разовые, их содержание может остаться в ответах.\n\n",
+            "В чате видны последние 20 пар реплик до закрытия процесса. Ассистент не меняет задачи.");
+        let body = match panel {
+            Panel::Feed=>("",""),
+            Panel::Models=>{
+                for(i,(_,name)) in s.models.iter().enumerate(){
+                    env.with_local_frame(20,|env|->Result<()>{
+                        let b=inflate(env,a,"chat_model")?;
+                        let label=if s.index==i{format!("✓  {name}")}else{name.clone()};
+                        button_text(env,&b,&label)?;
+                        add(env,&list,&b)?;
+                        self.clicks.push(Click{button:env.new_global_ref(b)?,action:Action::Chat(Command::Select(i))});
+                        Ok(())
+                    })?;
+                }
+                ("Выбери модель","Доступно по твоему плану ChatGPT. Смена модели сохранит переписку.")
+            }
+            Panel::Settings => ("Настройки чата",privacy),
+            Panel::ConfirmClear=>("Начать новый чат?","Переписка, черновик и вложения исчезнут из чата. Твои задачи и записи останутся в планировщике."),
+            Panel::ConfirmLogout=>("Выйти из ChatGPT?","Переписка и черновик очистятся. Для следующего разговора понадобится вход через браузер."),
+            Panel::Attach=>{
+                let items=match attachments(store){
+                    Ok(items)=>items,
+                    Err(_)=>{s.status="Не удалось прочитать записи.".into();return v.render(env,a,s);}
+                };
+                for item in items {
+                    env.with_local_frame(32,|env|->Result<()>{
+                        let row=inflate(env,a,"chat_choice")?;
+                        let check=named_ref(env,a,&row,"chat_check")?;
+                        let toggle=named_ref(env,a,&row,"chat_expand")?;
+                        set_bool(env,check.as_obj(),"setChecked",s.draft.items.contains(&item))?;
+                        let choice=Choice{item,check,toggle,expanded:false};
+                        choice.display(env)?;
+                        if env.call_method(choice.toggle.as_obj(),"getVisibility","()I",&[])?.i()?==0 {
+                            self.clicks.push(Click{button:choice.toggle.clone(),action:Action::Chat(Command::Expand(v.options.len()))});
+                        }
+                        add(env,&list,&row)?;
+                        v.options.push(choice);
+                        Ok(())
+                    })?;
+                }
+                ("К сообщению", if v.options.is_empty(){empty_hint}else{"Выбери план или записи «Для ИИ». Отмеченный текст уйдёт в OpenAI только с этим вопросом."})
+            }
+        };
+        dawn::field(env, a, root, "chat_heading", body.0)?;
+        dawn::field(env, a, root, "chat_info", body.1)?;
+        let scroll = view(env, a, root, "chat_panel")?;
+        env.call_method(
+            &scroll,
+            "scrollTo",
+            "(II)V",
+            &[JValue::Int(0), JValue::Int(0)],
+        )?;
+        v.panel = panel;
+        v.render(env, a, s)
     }
     pub(super) fn chat_command(
         &mut self,
@@ -306,84 +665,171 @@ impl Ui {
         c: Command,
     ) -> Result<()> {
         use Command::*;
-        let s = &mut self.chat;
-        let c = if c == Send && s.models.is_empty() {
-            Model
-        } else {
-            c
+        let Some(v) = &mut self.chat_views else {
+            return Ok(());
         };
-        if let Some(draft) = &self.composer {
-            s.draft = text(env, draft)?;
-        }
+        let s = &mut self.chat;
+        let path = self.private_dir.join("assistant.sealed");
+        v.capture(env, s)?;
         if c == Back {
+            if v.panel != Panel::Feed {
+                return self.panel(env, a, store, Panel::Feed);
+            }
             return self.pop_page(env, a, store);
         }
-        if c == Usage {
-            if browse(env, a, "https://chatgpt.com/settings/usage").is_ok() {
-                return Ok(());
-            }
-            let _ = env.exception_clear();
-            s.status = "Нужен браузер.".into();
-        } else if let Some(job) = &s.job {
-            if c == Cancel && job.command == Login {
+        if let Some(job) = &s.job {
+            if c == Action && job.command == Login {
                 job.cancel.store(true, Ordering::Release);
                 s.status = "Отменяю вход…".into();
             }
-        } else {
-            s.status.clear();
-            match c {
-                Clear => {
-                    s.history.clear();
-                    s.draft.clear();
-                }
-                Model if !s.models.is_empty() => {
-                    s.index = (s.index + 1) % s.models.len();
-                }
-                Notes | Day => match attachment(store, c) {
-                    Ok(v) if v.is_empty() => {
-                        s.status = if c == Notes {
-                            "Нет активных заметок с разрешением «Для ИИ»."
-                        } else {
-                            "Сегодня нет запланированных блоков."
-                        }
-                        .into()
-                    }
-                    Ok(v) if v.len() + s.draft.len() + 2 <= 48000 => {
-                        if !s.draft.is_empty() {
-                            s.draft.push_str("\n\n");
-                        }
-                        s.draft.push_str(&v);
-                        s.status = "Текст добавлен. Проверь его перед отправкой.".into();
-                    }
-                    Ok(_) => s.status = "Слишком много текста. Сократи выборку.".into(),
-                    Err(_) => s.status = "Не удалось прочитать данные.".into(),
-                },
-                Send if s.draft.trim().is_empty() || s.draft.len() > 48000 => {
-                    s.status = "Напиши сообщение размером до 48 КБ.".into()
-                }
-                Send | Model | Login | Logout => {
-                    if let Err(msg) = s.start(env, a, self.private_dir.join("assistant.sealed"), c)
-                    {
-                        let _ = env.exception_clear();
-                        s.status = msg.into();
-                    }
-                }
-                _ => {}
-            }
+            return v.render(env, a, s);
         }
-        self.show(env, a, store, Page::Chat)
+        s.status.clear();
+        match c {
+            Usage => {
+                if browse(env, a, "https://chatgpt.com/settings/usage").is_ok() {
+                    return Ok(());
+                }
+                let _ = env.exception_clear();
+                s.status = "Нужен браузер.".into();
+            }
+            More => return self.panel(env, a, store, Panel::Settings),
+            Model => return self.panel(env, a, store, Panel::Models),
+            Logout => return self.panel(env, a, store, Panel::ConfirmLogout),
+            Clear => return self.panel(env, a, store, Panel::ConfirmClear),
+            Add => return self.panel(env, a, store, Panel::Attach),
+            Remove => s.draft.items.clear(),
+            Expand(i) => {
+                if let Some(choice) = v.options.get_mut(i) {
+                    choice.expanded = !choice.expanded;
+                    choice.display(env)?;
+                }
+                return Ok(());
+            }
+            Select(i) => {
+                if i < s.models.len() {
+                    s.index = i;
+                }
+                return self.panel(env, a, store, Panel::Feed);
+            }
+            Action => {
+                match v.panel {
+                    Panel::ConfirmLogout => {
+                        s.begin(env, a, path, Logout, String::new());
+                    }
+                    Panel::ConfirmClear => {
+                        s.history.clear();
+                        s.draft = Draft::default();
+                        v.replace(env, s)?;
+                        v.messages(env, a, s)?;
+                    }
+                    Panel::Attach => {
+                        let mut selection = Vec::new();
+                        for choice in &v.options {
+                            if checked(env, &choice.check)? {
+                                selection.push(choice.item.clone());
+                            }
+                        }
+                        s.draft.items = selection;
+                    }
+                    Panel::Feed => {
+                        s.begin(env, a, path, Model, String::new());
+                    }
+                    _ => {}
+                }
+                return self.panel(env, a, store, Panel::Feed);
+            }
+            Plan | Gap | Steps => {
+                let prompt = match c {
+                    Plan => "Помоги расставить приоритеты на день. С чего лучше начать?",
+                    Gap => "Когда в моём расписании есть свободные 30 минут?",
+                    _ => "Разбей на конкретные шаги задачу: ",
+                };
+                if s.draft.text.trim().is_empty() {
+                    s.draft.text = prompt.into();
+                } else if !s.draft.text.starts_with(prompt) {
+                    s.draft.text = format!("{prompt}\n{}", s.draft.text);
+                }
+                v.replace(env, s)?;
+                if c != Steps
+                    && s.draft.items.is_empty()
+                    && attachments(store).is_ok_and(|items| !items.is_empty())
+                {
+                    return self.panel(env, a, store, Panel::Attach);
+                }
+                dawn::focus(env, a, v.draft.as_obj())?;
+            }
+            Send => {
+                let current = if s.draft.items.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    attachments(store)
+                };
+                match current
+                    .map_err(|_| "Не удалось проверить вложения.")
+                    .and_then(|items| s.draft.message(&items))
+                {
+                    Ok(msg) => {
+                        if s.begin(env, a, path, Send, msg) {
+                            s.pending = Some(std::mem::take(&mut s.draft));
+                            s.partial.clear();
+                            v.replace(env, s)?;
+                            dawn::hide_keyboard(env, a)?;
+                            env.call_method(v.root.as_obj(), "requestFocus", "()Z", &[])?;
+                            v.messages(env, a, s)?;
+                        }
+                    }
+                    Err(msg) => {
+                        s.status = msg.into();
+                        if s.draft.text.trim().is_empty() {
+                            dawn::focus(env, a, v.draft.as_obj())?;
+                        }
+                    }
+                }
+            }
+            Login => {
+                s.begin(env, a, path, Login, String::new());
+            }
+            Back => {}
+        }
+        v.render(env, a, s)
     }
-    pub(super) fn poll_chat(&mut self, env: &mut JNIEnv, a: &JObject, store: &Store) -> Result<()> {
+    pub(super) fn poll_chat(
+        &mut self,
+        env: &mut JNIEnv,
+        a: &JObject,
+        _store: &Store,
+    ) -> Result<()> {
+        let views = &mut self.chat_views;
+        if let Some(v) = views {
+            v.position(env)?;
+        }
         let s = &mut self.chat;
         let Some(job) = &s.job else { return Ok(()) };
+        let before = s.partial.len();
+        for chunk in job.deltas.try_iter() {
+            s.partial.push_str(&chunk);
+        }
+        if before != s.partial.len() {
+            if let Some(answer) = views.as_mut().and_then(|v| {
+                v.dirty = true;
+                v.answer.as_ref()
+            }) {
+                set_text(env, answer.as_obj(), &s.partial)?;
+            }
+        }
         let result = match job.rx.try_recv() {
             Err(TryRecvError::Empty) => return Ok(()),
             Err(_) => Err("Запрос прерван."),
             Ok(r) => r,
         };
+        let cmd = job.command;
         s.job = None;
         s.status.clear();
-        s.loaded = false;
+        if let Some(v) = views {
+            v.capture(env, s)?;
+        }
+        let mut reset = false;
         match result {
             Ok(Outcome::Models(models)) => {
                 s.models = models;
@@ -391,13 +837,26 @@ impl Ui {
                 s.active = true;
             }
             Ok(Outcome::Answer(answer)) => {
-                s.history.push((std::mem::take(&mut s.draft), answer));
-                if s.history.len() > 4 {
-                    s.history.remove(0);
+                if let Some(q) = s.pending.take() {
+                    s.history.push(Turn {
+                        caption: q.caption(),
+                        question: q.text,
+                        answer,
+                    });
+                    if s.history.len() > 20 {
+                        s.history.remove(0);
+                    }
+                    if let Some(last) = views.as_mut().and_then(|v| {
+                        v.dirty = true;
+                        v.answer.as_ref()
+                    }) {
+                        set_text(env, last.as_obj(), &s.history.last().unwrap().answer)?;
+                    }
                 }
             }
             Ok(Outcome::Logout(revoked)) => {
                 *s = Assistant::default();
+                reset = true;
                 s.status = if revoked {
                     "Вы вышли из ChatGPT."
                 } else {
@@ -407,10 +866,31 @@ impl Ui {
             }
             Err(msg) => {
                 s.status = msg.into();
+                if cmd == Command::Login {
+                    match load(env, &self.private_dir.join("assistant.sealed")) {
+                        Ok(p) => s.active = p.active(),
+                        Err(_) => {
+                            let _ = env.exception_clear();
+                        }
+                    }
+                }
+                if let Some(mut q) = s.pending.take() {
+                    if !s.draft.text.is_empty() {
+                        q.text.push_str("\n\n");
+                        q.text.push_str(&s.draft.text);
+                    }
+                    s.draft = q;
+                    reset = true;
+                }
             }
         }
-        if self.page == Page::Chat {
-            self.show(env, a, store, Page::Chat)?;
+        s.partial.clear();
+        if let Some(v) = views {
+            if reset {
+                v.replace(env, s)?;
+                v.messages(env, a, s)?;
+            }
+            v.render(env, a, s)?;
         }
         Ok(())
     }
