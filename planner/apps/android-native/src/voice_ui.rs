@@ -289,34 +289,20 @@ impl Voice {
                     return Err(CANCEL);
                 }
                 if let Some(vm) = vm {
-                    // Hash the pinned file once while recording. Join before
-                    // inference, reusing the same checked file descriptor.
-                    thread::scope(|scope| {
-                        let verify = if large {
-                            thread::Builder::new()
-                                .name("verify-dictation".into())
-                                .spawn_scoped(scope, || giga::prepare(&dir, cancelled))
-                                .ok()
-                        } else {
-                            None
-                        };
-                        let samples = record(&vm, &tx, &cancel, &finish)?;
+                    let capture = |observe: &mut dyn FnMut(&[i16])| {
+                        let samples = record(&vm, &tx, &cancel, &finish, observe)?;
                         if cancelled() {
                             return Err(CANCEL);
                         }
                         let _ = tx.send(Event::Decoding(Instant::now()));
-                        if large {
-                            let file = match verify {
-                                Some(handle) => handle
-                                    .join()
-                                    .map_err(|_| "Не удалось проверить GigaAM.")??,
-                                None => giga::prepare(&dir, cancelled)?,
-                            };
-                            giga::transcribe(file, &samples, cancelled).map(Some)
-                        } else {
-                            voice::transcribe(&dir, &samples, cancelled).map(Some)
-                        }
-                    })
+                        Ok(samples)
+                    };
+                    if large {
+                        crate::early::record(&dir, cancelled, capture).map(Some)
+                    } else {
+                        let samples = capture(&mut |_| {})?;
+                        voice::transcribe(&dir, &samples, cancelled).map(Some)
+                    }
                 } else {
                     let percent = std::cell::Cell::new(0);
                     let progress = |n| {
@@ -427,6 +413,7 @@ fn record(
     tx: &mpsc::Sender<Event>,
     cancel: &AtomicBool,
     finish: &AtomicBool,
+    observe: &mut dyn FnMut(&[i16]),
 ) -> R<Zeroizing<Vec<i16>>> {
     let mut env = vm.attach_current_thread().map_err(|_| MIC)?;
     let env = &mut *env;
@@ -450,7 +437,7 @@ fn record(
                 JValue::Int(min.max(12800)),
             ],
         )?;
-        let result = read_pcm(env, &mic, tx, cancel, finish);
+        let result = read_pcm(env, &mic, tx, cancel, finish, observe);
         if env.exception_check()? {
             env.exception_clear()?;
         }
@@ -474,6 +461,7 @@ fn read_pcm(
     tx: &mpsc::Sender<Event>,
     cancel: &AtomicBool,
     finish: &AtomicBool,
+    observe: &mut dyn FnMut(&[i16]),
 ) -> jni::errors::Result<R<Zeroizing<Vec<i16>>>> {
     let mut pcm = Zeroizing::new(Vec::with_capacity(LIMIT));
     let buf = env.new_short_array(1600)?;
@@ -520,6 +508,7 @@ fn read_pcm(
         let offset = pcm.len();
         pcm.resize((offset + n as usize).min(LIMIT), 0);
         env.get_short_array_region(&buf, 0, &mut pcm[offset..])?;
+        observe(&pcm);
         for s in &pcm[offset..] {
             peak = peak.max(s.unsigned_abs())
         }

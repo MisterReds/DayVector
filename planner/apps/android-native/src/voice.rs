@@ -198,12 +198,15 @@ pub fn check_recording(samples: &[i16]) -> Result<()> {
     }
     Ok(())
 }
+pub fn quiet(sample: i16) -> bool {
+    sample.unsigned_abs() <= 64
+}
 // Drop only sustained near-silence at the edges. Keep a 280 ms margin
 // and never alter pauses inside an utterance. Align with GigaAM's 40 ms grid.
 pub fn trim_edges(pcm: &[i16]) -> &[i16] {
     const HOP: usize = 640;
     const GUARD: usize = 7;
-    let voiced = |chunk: &[i16]| chunk.iter().any(|s| s.unsigned_abs() > 64);
+    let voiced = |chunk: &[i16]| chunk.iter().any(|s| !quiet(*s));
     let Some(first) = pcm.chunks(HOP).position(voiced) else {
         return pcm;
     };

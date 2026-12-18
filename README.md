@@ -4,6 +4,9 @@ DayVector — личный планировщик с нативным Android-к
 
 **Ранний доступ.** [Скачать APK для Android 9+ ARM64](https://github.com/MisterReds/DayVector/releases/latest) или добавить в Obtainium адрес `https://github.com/MisterReds/DayVector`. На физическом телефоне приёмка ещё не закончена. [План до 1.0](planner/docs/ROADMAP.md).
 
+В сборке 15 GigaAM может начать распознавание в паузе перед остановкой записи.
+[Условия и замеры](planner/docs/DICTATION.md#ранний-запуск-gigaam).
+
 В 0.8.5 ускорена обработка Whisper Tiny с прежними весами (26 МБ).
 Уже скачанная GigaAM продолжит работать. Для новых установок размер
 загрузки GigaAM уменьшен с 272 до 183 МБ.
