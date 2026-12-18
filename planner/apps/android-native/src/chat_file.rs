@@ -32,7 +32,7 @@ pub fn is_chat(env: &mut JNIEnv, a: &JObject) -> Result<bool> {
     }
     let component = env
         .call_method(
-            intent,
+            &intent,
             "getComponent",
             "()Landroid/content/ComponentName;",
             &[],
@@ -46,7 +46,51 @@ pub fn is_chat(env: &mut JNIEnv, a: &JObject) -> Result<bool> {
             .l()?,
     );
     let name: String = env.get_string(&name)?.into();
-    Ok(name.ends_with(".ChatFile"))
+    if name.ends_with(".ChatFile") {
+        return Ok(true);
+    }
+    // Android may group the assistant with the regular DayVector share
+    // target. While a composer is expecting a file, accept either one for
+    // common file types. Never intercept VIEW, .dvmod or a backup MIME.
+    if !WAITING.with(|slot| {
+        slot.borrow()
+            .upgrade()
+            .is_some_and(|w| w.started.elapsed() < Duration::from_secs(300))
+    }) {
+        return Ok(false);
+    }
+    let key = env.new_string("android.intent.extra.STREAM")?;
+    if !env
+        .call_method(
+            &intent,
+            "hasExtra",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&key)],
+        )?
+        .z()?
+    {
+        return Ok(false);
+    }
+    for (method, values) in [
+        ("getAction", &["android.intent.action.SEND"][..]),
+        (
+            "getType",
+            &["application/zip", "text/plain", "application/json"][..],
+        ),
+    ] {
+        let raw = JString::from(
+            env.call_method(&intent, method, "()Ljava/lang/String;", &[])?
+                .l()?,
+        );
+        if raw.is_null() {
+            return Ok(false);
+        }
+        let value: String = env.get_string(&raw)?.into();
+        if !values.contains(&value.as_str()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 fn name(env: &mut JNIEnv, resolver: &JObject, uri: &JObject) -> Result<String> {
     let null = JObject::null();
@@ -202,4 +246,133 @@ pub fn shared_text(env: &mut JNIEnv, a: &JObject) -> Result<Option<String>> {
     );
     let text: String = env.get_string(&string)?.into();
     Ok(Some(text))
+}
+
+// The Android share target can run as another instance of NativeActivity.
+// Pass only a validated, fully read attachment back to the waiting composer.
+// Weak reference: going back, closing chat or destroying the original screen
+// never keeps that screen or its conversation alive.
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+};
+pub struct Waiting {
+    started: Instant,
+    result: RefCell<Option<ReadResult>>,
+    task: i32,
+}
+thread_local! {
+    static WAITING: RefCell<Weak<Waiting>> = RefCell::default();
+}
+impl Waiting {
+    pub fn launch(env: &mut JNIEnv, a: &JObject) -> Result<Rc<Self>> {
+        let task = env.call_method(a, "getTaskId", "()I", &[])?.i()?;
+        let action = env.new_string("android.intent.action.VIEW_DOWNLOADS")?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&action)],
+        )?;
+        // Don't resume a stale multi-selection when opening Downloads again.
+        let no_history = env
+            .get_static_field("android/content/Intent", "FLAG_ACTIVITY_NO_HISTORY", "I")?
+            .i()?;
+        env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(no_history)],
+        )?;
+        env.call_method(
+            a,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )?;
+        let waiting = Rc::new(Self {
+            started: Instant::now(),
+            result: RefCell::new(None),
+            task,
+        });
+        WAITING.with(|slot| slot.replace(Rc::downgrade(&waiting)));
+        let tip = env.new_string("Зажми файл → Поделиться → DayVector · Ассистент")?;
+        let toast = env
+            .call_static_method(
+                "android/widget/Toast",
+                "makeText",
+                "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;",
+                &[JValue::Object(a), JValue::Object(&tip), JValue::Int(1)],
+            )?
+            .l()?;
+        env.call_method(toast, "show", "()V", &[])?;
+        Ok(waiting)
+    }
+    pub fn receiver() -> Option<Weak<Self>> {
+        WAITING.with(|slot| {
+            let pending = slot.take();
+            (pending.upgrade()?.started.elapsed() < Duration::from_secs(300)).then_some(pending)
+        })
+    }
+    pub fn ready(&self) -> bool {
+        self.result.borrow().is_some()
+    }
+    pub fn take(&self) -> Option<ReadResult> {
+        self.result.borrow_mut().take()
+    }
+    pub fn deliver(&self, env: &mut JNIEnv, a: &JObject, result: ReadResult) -> Result<()> {
+        self.result.replace(Some(result));
+        let task = env.call_method(a, "getTaskId", "()I", &[])?.i()?;
+        if task == self.task {
+            let cls = env.find_class("android/app/NativeActivity")?;
+            let intent = env.new_object(
+                "android/content/Intent",
+                "(Landroid/content/Context;Ljava/lang/Class;)V",
+                &[JValue::Object(a), JValue::Object(&cls)],
+            )?;
+            env.call_method(
+                &intent,
+                "addFlags",
+                "(I)Landroid/content/Intent;",
+                &[JValue::Int(0x24000000)],
+            )?;
+            env.call_method(
+                a,
+                "startActivity",
+                "(Landroid/content/Intent;)V",
+                &[JValue::Object(&intent)],
+            )?;
+        } else {
+            let service = env.new_string("activity")?;
+            let manager = env
+                .call_method(
+                    a,
+                    "getSystemService",
+                    "(Ljava/lang/String;)Ljava/lang/Object;",
+                    &[JValue::Object(&service)],
+                )?
+                .l()?;
+            let list = env
+                .call_method(manager, "getAppTasks", "()Ljava/util/List;", &[])?
+                .l()?;
+            for i in 0..env.call_method(&list, "size", "()I", &[])?.i()?.min(16) {
+                let app_task = env
+                    .call_method(&list, "get", "(I)Ljava/lang/Object;", &[JValue::Int(i)])?
+                    .l()?;
+                let info = env
+                    .call_method(
+                        &app_task,
+                        "getTaskInfo",
+                        "()Landroid/app/ActivityManager$RecentTaskInfo;",
+                        &[],
+                    )?
+                    .l()?;
+                if !info.is_null() && env.get_field(&info, "id", "I")?.i()? == self.task {
+                    env.call_method(&app_task, "moveToFront", "()V", &[])?;
+                    break;
+                }
+            }
+        }
+        env.call_method(a, "finish", "()V", &[])?;
+        Ok(())
+    }
 }

@@ -57,6 +57,9 @@ struct Session {
     expires: u64,
 }
 impl Profile {
+    pub fn owner(&self) -> &str {
+        &self.subject
+    }
     pub fn active(&self) -> bool {
         self.session.is_some()
     }

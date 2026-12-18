@@ -17,6 +17,7 @@ planner-mod-contract = { path = "../../crates/mod-contract" }
 dayvector-sync-client = { path = "../sync-client" }
 
 [dependencies]
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 candle-core = "=0.9.1"
 candle-nn = "=0.9.1"
 candle-transformers = "=0.9.1"

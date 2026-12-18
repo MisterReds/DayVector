@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 pub const LIMIT: usize = 5 * 1024 * 1024;
 pub struct Document {
     pub label: String,
+    pub archive: Option<String>,
     mime: &'static str,
     ext: &'static str,
     data: Vec<u8>,
@@ -16,7 +17,17 @@ impl Document {
         let bad = "Формат файла не поддерживается или не соответствует содержимому.";
         let lower = name.to_ascii_lowercase();
         let suffix = lower.rsplit_once('.').map_or("", |(_, v)| v);
+        let bundle = if matches!(
+            ty,
+            "application/zip" | "application/x-zip-compressed" | "application/x-zip"
+        ) || (suffix == "zip" && matches!(ty, "" | "application/octet-stream"))
+        {
+            Some(crate::chat_zip::collect(&data)?)
+        } else {
+            None
+        };
         let (ext, mime) = match ty {
+            _ if bundle.is_some() => ("txt", "text/plain"),
             "application/pdf" if data.starts_with(b"%PDF-") => ("pdf", "application/pdf"),
             "image/png" if data.starts_with(b"\x89PNG\r\n\x1a\n") => ("png", "image/png"),
             "image/jpeg" if data.starts_with(b"\xff\xd8\xff") => ("jpg", "image/jpeg"),
@@ -79,7 +90,12 @@ impl Document {
             if safe.is_empty() { ext } else { &safe },
             data.len().div_ceil(1024)
         );
+        let (archive, data) = match bundle {
+            Some(b) => (Some(b.summary), b.data),
+            None => (None, data),
+        };
         Ok(Self {
+            archive,
             label,
             mime,
             ext,

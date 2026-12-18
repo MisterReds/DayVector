@@ -7,6 +7,32 @@ const STALE: &str = "Задача или расписание изменилис
 const CLASH: &str = "Время занято. Сними пересекающиеся пункты или запроси другой план.";
 
 impl Store {
+    /// The composer only needs visibility. Do not hydrate every note or task to open chat.
+    pub fn has_chat_context(&self, days: &[TimeSpan]) -> StoreResult<bool> {
+        let base: bool = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM knowledge WHERE allowed AND NOT archived)
+             OR EXISTS(SELECT 1 FROM tasks WHERE NOT done AND id NOT IN
+                (SELECT id FROM hidden_tasks) AND id NOT IN (SELECT task_id FROM time_blocks))",
+            [],
+            |row| row.get(0),
+        )?;
+        if base {
+            return Ok(true);
+        }
+        let mut query = self.0.prepare(
+            "SELECT EXISTS(SELECT 1 FROM time_blocks WHERE start_utc < ?2 AND end_utc > ?1
+             AND task_id NOT IN (SELECT id FROM hidden_tasks))",
+        )?;
+        for day in days {
+            if query.query_row([day.start_utc(), day.end_utc()], |row| {
+                row.get::<_, bool>(0)
+            })? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn unplanned_ids(&self) -> StoreResult<HashSet<String>> {
         let mut rows = self.0.prepare(
             "SELECT id FROM tasks WHERE NOT done AND id NOT IN

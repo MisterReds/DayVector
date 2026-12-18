@@ -33,3 +33,8 @@ mod giga_install;
 mod early;
 #[cfg(any(target_os = "android", test))]
 mod dictation;
+#[cfg(any(target_os = "android", test))]
+mod model_list;
+
+#[cfg(any(target_os = "android", test))]
+mod chat_zip;

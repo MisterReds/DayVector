@@ -1308,6 +1308,7 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+ "zip 9.9.0",
 ]
 
 [[package]]

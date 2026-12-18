@@ -6,6 +6,7 @@ use super::super::chat_file;
 use super::{super::sync_credentials::Sealed, *};
 use crate::chat::{self, Pending, Profile};
 use crate::conversation::{context, Draft, Item, Turn};
+use crate::model_list::ModelList;
 use plan_ui::Proposal;
 use planner_domain::PlanTarget;
 use std::{
@@ -111,7 +112,7 @@ pub(super) struct Views {
     answer: Option<GlobalRef>,
 }
 enum Outcome {
-    Models(Vec<(String, String)>),
+    Models(String, Vec<(String, String)>),
     Answer(String),
     Logout(bool),
 }
@@ -132,14 +133,17 @@ pub(super) struct Assistant {
     voice: voice_ui::Voice,
     job: Option<Rc<Job>>,
     reader: Option<Rc<chat_file::Reader>>,
+    has_context: bool,
+    waiting: Option<Rc<chat_file::Waiting>>,
+    recipient: Option<std::rc::Weak<chat_file::Waiting>>,
     proposal: Option<Proposal>,
     history: Vec<Turn>,
     draft: Draft,
     pending: Option<Draft>,
     partial: String,
     status: String,
-    models: Vec<(String, String)>,
-    index: usize,
+    catalog: ModelList,
+    booting: Option<Rc<Receiver<R<Boot>>>>,
     active: bool,
     loaded: bool,
 }
@@ -153,6 +157,128 @@ fn load(env: &mut JNIEnv, path: &Path) -> R<Profile> {
         None => Ok(Profile::default()),
     }
 }
+enum Boot {
+    Local(Option<ModelList>),
+    Fresh(String, Vec<(String, String)>),
+}
+
+fn restore(env: &mut JNIEnv, path: &Path, tx: &mpsc::Sender<R<Boot>>) -> R<()> {
+    // Serialize access to refresh tokens. The network catalog request
+    // does not hold the session lock or block an outgoing chat request.
+    let guard = ACCESS.lock().map_err(|_| STORAGE)?;
+    let mut profile = load(env, path)?;
+    if !profile.active() {
+        return Ok(());
+    }
+    let cached = match Sealed::read_chat(env, &path.with_file_name("assistant-models.sealed")) {
+        Ok(Some(value)) => ModelList::decode(&value, profile.owner()),
+        Ok(None) => None,
+        Err(_) => {
+            let _ = env.exception_clear();
+            None
+        }
+    };
+    let fresh = cached.as_ref().is_some_and(ModelList::fresh);
+    if tx.send(Ok(Boot::Local(cached))).is_err() || fresh {
+        return Ok(());
+    }
+    let http = chat::http()?;
+    if profile.refresh(&http)? {
+        save(env, path, &profile)?;
+    }
+    drop(guard);
+    let entries = profile.models(&http)?;
+    let _ = tx.send(Ok(Boot::Fresh(profile.owner().to_owned(), entries)));
+    Ok(())
+}
+
+impl Assistant {
+    fn boot(&mut self, env: &mut JNIEnv, dir: &Path) {
+        if self.loaded {
+            return;
+        }
+        self.loaded = true;
+        let path = dir.join("assistant.sealed");
+        if !path.exists() {
+            return;
+        }
+        let Ok(vm) = env.get_java_vm() else {
+            self.status = STORAGE.into();
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let result = std::thread::Builder::new()
+            .name("assistant-startup".into())
+            .spawn(move || {
+                let outcome = vm
+                    .attach_current_thread()
+                    .map_err(|_| STORAGE)
+                    .and_then(|mut env| restore(&mut env, &path, &tx));
+                if let Err(msg) = outcome {
+                    let _ = tx.send(Err(msg));
+                }
+            });
+        if result.is_ok() {
+            self.booting = Some(Rc::new(rx))
+        } else {
+            self.status = STORAGE.into();
+        }
+    }
+
+    fn remember(&mut self, env: &mut JNIEnv, dir: &Path) {
+        let result = serde_json::to_vec(&self.catalog)
+            .ok()
+            .filter(|data| data.len() < 60 * 1024)
+            .and_then(|data| {
+                Sealed::save_chat(env, &dir.join("assistant-models.sealed"), &data).ok()
+            });
+        if result.is_none() {
+            let _ = env.exception_clear();
+            self.status = "Не удалось запомнить выбор модели на устройстве.".into();
+        }
+    }
+
+    fn poll_boot(&mut self, env: &mut JNIEnv, dir: &Path) -> bool {
+        self.boot(env, dir);
+        let Some(rx) = self.booting.clone() else {
+            return false;
+        };
+        let mut changed = false;
+        loop {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => return changed,
+                Err(TryRecvError::Disconnected) => {
+                    self.booting = None;
+                    return true;
+                }
+                Ok(Ok(Boot::Local(cached))) => {
+                    self.active = true;
+                    if let Some(list) = cached {
+                        self.catalog = list;
+                    }
+                }
+                Ok(Ok(Boot::Fresh(owner, entries))) => {
+                    if self.active
+                        && !self
+                            .job
+                            .as_ref()
+                            .is_some_and(|j| j.command == Command::Logout)
+                    {
+                        self.catalog.update(owner, entries);
+                        self.remember(env, dir);
+                    }
+                }
+                Ok(Err(message)) => {
+                    if self.catalog.entries.is_empty() {
+                        self.status = message.into();
+                    }
+                }
+            }
+            changed = true;
+        }
+    }
+}
+
 fn browse(env: &mut JNIEnv, a: &JObject, url: &str) -> Result<()> {
     let url = env.new_string(url)?;
     let uri = env
@@ -186,24 +312,24 @@ impl Assistant {
         cmd: Command,
         question: String,
     ) -> R<()> {
-        let _lock = ACCESS
-            .try_lock()
-            .map_err(|_| "Дождись завершения предыдущего запроса.")?;
-        let mut profile = load(env, &path)?;
         let mut pending = None;
         if cmd == Command::Login {
+            let _lock = ACCESS
+                .try_lock()
+                .map_err(|_| "Дождись завершения предыдущего запроса.")?;
+            let mut profile = load(env, &path)?;
             if profile.host.is_empty() {
                 profile.host = uuid::Uuid::new_v4().urn().to_string();
                 save(env, &path, &profile)?;
             }
             let (listener, url) = Pending::start(&profile)?;
             browse(env, a, url.as_str()).map_err(|_| "Для входа нужен установленный браузер.")?;
-            pending = Some(listener);
+            pending = Some((listener, profile));
         }
         let vm = env.get_java_vm().map_err(|_| STORAGE)?;
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
-        let model = self.models.get(self.index).map(|m| m.0.clone());
+        let model = self.catalog.current().map(|m| m.0.clone());
         let history = context(&self.history);
         let file = self.draft.file.clone();
         let long = if cmd == Command::Send {
@@ -213,19 +339,22 @@ impl Assistant {
         };
         let (progress, deltas) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
-        drop(_lock);
         std::thread::Builder::new()
             .name("dayvector-chat".into())
             .spawn(move || {
                 let result = (|| -> R<Outcome> {
-                    let _guard = ACCESS
-                        .try_lock()
-                        .map_err(|_| "Другой запрос ещё выполняется.")?;
+                    let _guard = ACCESS.lock().map_err(|_| STORAGE)?;
                     let mut env = vm.attach_current_thread().map_err(|_| STORAGE)?;
+                    let (pending, mut profile) = match pending {
+                        Some((listener, profile)) => (Some(listener), profile),
+                        None => (None, load(&mut env, &path)?),
+                    };
                     if cmd == Command::Logout {
                         let revoked = chat::http().and_then(|http| profile.revoke(&http)).is_ok();
                         profile.clear();
                         save(&mut env, &path, &profile)?;
+                        let _ =
+                            std::fs::remove_file(path.with_file_name("assistant-models.sealed"));
                         return Ok(Outcome::Logout(revoked));
                     }
                     let http = chat::http()?;
@@ -251,7 +380,10 @@ impl Assistant {
                             },
                         )?));
                     }
-                    Ok(Outcome::Models(profile.models(&http)?))
+                    Ok(Outcome::Models(
+                        profile.owner().to_owned(),
+                        profile.models(&http)?,
+                    ))
                 })();
                 let _ = tx.send(result);
             })
@@ -266,11 +398,19 @@ impl Assistant {
             Command::Login => "Подтверди вход в браузере и вернись сюда.",
             Command::Send => "",
             Command::Logout => "Завершаю сеанс…",
-            _ => "Загружаю модели…",
+            _ => "Обновляю список моделей…",
         }
         .into();
         Ok(())
     }
+}
+fn has_context(store: &Store, selected: Option<i64>) -> Result<bool> {
+    let today = time::day(time::now())?;
+    let mut days = vec![today, time::day(today.end_utc())?];
+    if let Some(at) = selected {
+        days.push(time::day(at)?);
+    }
+    Ok(store.has_chat_context(&days)?)
 }
 fn attachments(store: &Store, selected: Option<i64>) -> Result<Vec<Item>> {
     let now = time::now();
@@ -398,11 +538,12 @@ impl Views {
     fn render(&self, env: &mut JNIEnv, a: &JObject, s: &Assistant) -> Result<()> {
         use Command::*;
         let root = self.root.as_obj();
-        let busy = s.job.is_some() || s.voice.open();
+        let first_list = s.booting.is_some() && s.catalog.entries.is_empty();
+        let busy = s.job.is_some() || s.voice.open() || first_list;
         s.voice
             .render(env, a, root, self.panel == Panel::Settings)?;
         let login = s.job.as_ref().is_some_and(|j| j.command == Login);
-        let ready = !s.models.is_empty() && s.active;
+        let ready = !s.catalog.entries.is_empty() && s.active;
         let empty = s.history.is_empty() && s.pending.is_none();
         let feed = self.panel == Panel::Feed;
         let settings = self.panel == Panel::Settings;
@@ -412,6 +553,7 @@ impl Views {
         );
         let action = match self.panel {
             Panel::Review => "Применить выбранное",
+            Panel::Models if s.booting.is_none() => "Обновить список моделей",
             Panel::Feed if s.proposal.is_some() && !busy => review_title.as_str(),
             Panel::ConfirmClear => "Начать новый чат",
             Panel::ConfirmLogout => "Выйти из ChatGPT",
@@ -423,7 +565,6 @@ impl Views {
         for (id, yes) in [
             ("chat_feed", feed),
             ("chat_reject", self.panel == Panel::Review),
-            ("chat_files", self.panel == Panel::Attach),
             ("chat_file_bar", s.draft.file.is_some()),
             ("chat_panel", !feed),
             ("chat_welcome", empty),
@@ -441,7 +582,8 @@ impl Views {
                 "chat_composer",
                 feed && s.active && !login && !s.voice.open(),
             ),
-            ("chat_attached", !s.draft.items.is_empty()),
+            ("chat_attached", s.has_context || !s.draft.items.is_empty()),
+            ("chat_remove", !s.draft.items.is_empty()),
         ] {
             let v = view(env, a, root, id)?;
             visible(env, &v, yes)?;
@@ -457,7 +599,7 @@ impl Views {
         }
         let title = if !feed {
             "Ассистент".into()
-        } else if let Some((_, name)) = s.models.get(s.index) {
+        } else if let Some((_, name)) = s.catalog.current() {
             format!("{name}  ⌄")
         } else {
             "Ассистент".into()
@@ -467,11 +609,15 @@ impl Views {
             ("chat_action", action.into()),
             (
                 "chat_preview",
-                Draft {
-                    items: s.draft.items.clone(),
-                    ..Draft::default()
-                }
-                .caption(),
+                if s.draft.items.is_empty() {
+                    "План и заметки".into()
+                } else {
+                    Draft {
+                        items: s.draft.items.clone(),
+                        ..Draft::default()
+                    }
+                    .caption()
+                },
             ),
         ] {
             let v = view(env, a, root, id)?;
@@ -479,7 +625,8 @@ impl Views {
         }
         for (id, enabled) in [
             ("chat_send", ready && !busy && s.reader.is_none()),
-            ("chat_add", !busy),
+            ("chat_add", !busy && s.reader.is_none()),
+            ("chat_preview", !busy),
             ("chat_mic", !busy && s.reader.is_none()),
             ("chat_model", feed && ready && !busy),
         ] {
@@ -494,7 +641,9 @@ impl Views {
                 )?;
             }
         }
-        let info = if s.reader.is_some() {
+        let info = if first_list && s.active {
+            "Получаю список моделей…"
+        } else if s.reader.is_some() {
             "Читаю файл…"
         } else if !s.active && !s.draft.text.is_empty() && s.status.is_empty() {
             "Текст в черновике. Войди в ChatGPT, чтобы проверить и отправить."
@@ -512,7 +661,10 @@ impl Views {
                 a,
                 root,
                 "chat_filename",
-                &format!("В OpenAI · {}", doc.label),
+                &match &doc.archive {
+                    Some(summary) => format!("{summary}\n{}", doc.label),
+                    None => format!("В OpenAI · {}", doc.label),
+                },
             )?;
         }
         dawn::field(
@@ -535,10 +687,12 @@ impl Views {
             a,
             root,
             "chat_intro",
-            if s.active && with_file {
+            if s.active && s.draft.file.as_ref().is_some_and(|d| d.archive.is_some()) {
+                "Отправятся только тексты из ZIP. Проверь содержимое перед отправкой."
+            } else if s.active && with_file {
                 "При отправке OpenAI получит весь файл, включая метаданные."
             } else if s.active {
-                "Выбери подсказку или задай свой вопрос.\nПрикрепи задачи кнопкой «+»."
+                "Задай вопрос или прикрепи файл кнопкой «+»."
             } else {
                 "Обсуди день с ChatGPT. Планы и заметки отправляются только по твоему выбору."
             },
@@ -648,8 +802,10 @@ impl Ui {
         env: &mut JNIEnv,
         a: &JObject,
         root: &JObject,
+        store: &Store,
     ) -> Result<()> {
         use Command::*;
+        self.chat.has_context = has_context(store, self.chat.day).unwrap_or(true);
         self.chat.voice.dir = self.private_dir.join("whisper-tiny");
         self.chat.voice.giga_dir = self.private_dir.join("gigaam-v3");
         for (id, c) in [
@@ -661,7 +817,6 @@ impl Ui {
             ("voice_cancel", VoiceCancel),
             ("voice_done", VoiceDone),
             ("chat_forget_voice", ForgetVoice),
-            ("chat_files", Files),
             ("chat_unfile", Unfile),
             ("chat_reject", Reject),
             ("chat_login", Login),
@@ -671,7 +826,7 @@ impl Ui {
             ("chat_action", Action),
             ("chat_preview", Add),
             ("chat_remove", Remove),
-            ("chat_add", Add),
+            ("chat_add", Files),
             ("chat_clear", Clear),
             ("chat_send", Send),
             ("chat_logout", Logout),
@@ -683,21 +838,8 @@ impl Ui {
             self.bind(env, a, root, id, super::Action::Chat(c))?;
         }
         let s = &mut self.chat;
-        let path = self.private_dir.join("assistant.sealed");
-        if !s.loaded && s.job.is_none() {
-            match load(env, &path) {
-                Ok(profile) => {
-                    s.active = profile.active();
-                    s.loaded = true;
-                    if s.active && s.models.is_empty() {
-                        s.begin(env, a, path, Model, String::new());
-                    }
-                }
-                Err(msg) => {
-                    let _ = env.exception_clear();
-                    s.status = msg.into();
-                }
-            }
+        if s.recipient.is_none() {
+            s.boot(env, &self.private_dir);
         }
         let mut v = Views {
             root: env.new_global_ref(root)?,
@@ -737,7 +879,7 @@ impl Ui {
         let list = view(env, a, root, "chat_options")?;
         env.call_method(&list, "removeAllViews", "()V", &[])?;
         let empty_hint = concat!(
-            "В «Загрузках» выбери «Поделиться → DayVector · Ассистент». Откроется новый чат. Для задач добавь дело ",
+            "Добавь дело ",
             "или включи «Использовать в контексте ИИ» у записи в базе."
         );
         let privacy=concat!("OpenAI получит вопрос, выбранные вложения и до четырёх последних пар реплик. ",
@@ -763,10 +905,10 @@ impl Ui {
             }
             Panel::Feed=>("",""),
             Panel::Models=>{
-                for(i,(_,name)) in s.models.iter().enumerate(){
+                for(i,(_,name)) in s.catalog.entries.iter().enumerate(){
                     env.with_local_frame(20,|env|->Result<()>{
                         let b=inflate(env,a,"chat_model")?;
-                        let label=if s.index==i{format!("✓  {name}")}else{name.clone()};
+                        let label=if s.catalog.index()==i{format!("✓  {name}")}else{name.clone()};
                         button_text(env,&b,&label)?;
                         add(env,&list,&b)?;
                         self.clicks.push(Click{button:env.new_global_ref(b)?,action:Action::Chat(Command::Select(i))});
@@ -799,7 +941,7 @@ impl Ui {
                         Ok(())
                     })?;
                 }
-                ("К сообщению", if v.options.is_empty(){empty_hint}else{"Выбери план, задачи или записи «Для ИИ». Для файла нажми «Поделиться → DayVector · Ассистент» в загрузках. Откроется новый чат."})
+                ("К сообщению", if v.options.is_empty(){empty_hint}else{"Выбери план, задачи или записи «Для ИИ»."})
             }
         };
         dawn::field(env, a, root, "chat_heading", body.0)?;
@@ -828,6 +970,7 @@ impl Ui {
         let s = &mut self.chat;
         let path = self.private_dir.join("assistant.sealed");
         v.capture(env, s)?;
+        s.waiting = None;
         if c == Mic && !s.voice.open() && s.voice.selected().is_none() {
             s.status = "Выбери модель для микрофона.".into();
             return self.panel(env, a, store, Panel::Settings);
@@ -869,25 +1012,14 @@ impl Ui {
         s.status.clear();
         match c {
             Files => {
-                let launch = (|| -> Result<()> {
-                    let action = env.new_string("android.intent.action.VIEW_DOWNLOADS")?;
-                    let intent = env.new_object(
-                        "android/content/Intent",
-                        "(Ljava/lang/String;)V",
-                        &[JValue::Object(&action)],
-                    )?;
-                    env.call_method(
-                        a,
-                        "startActivity",
-                        "(Landroid/content/Intent;)V",
-                        &[JValue::Object(&intent)],
-                    )?;
-                    Ok(())
-                })();
-                if launch.is_err() {
-                    let _ = env.exception_clear();
-                    s.status =
-                        "Открой «Файлы» и поделись документом с DayVector · Ассистент.".into();
+                dawn::hide_keyboard(env, a)?;
+                match chat_file::Waiting::launch(env, a) {
+                    Ok(ticket) => s.waiting = Some(ticket),
+                    Err(_) => {
+                        let _ = env.exception_clear();
+                        s.status =
+                            "Зажми файл в «Загрузках» → Поделиться → DayVector · Ассистент.".into();
+                    }
                 }
             }
             Unfile => {
@@ -919,8 +1051,8 @@ impl Ui {
                 return Ok(());
             }
             Select(i) => {
-                if i < s.models.len() {
-                    s.index = i;
+                if s.catalog.select(i) {
+                    s.remember(env, &self.private_dir);
                 }
                 return self.panel(env, a, store, Panel::Feed);
             }
@@ -974,7 +1106,7 @@ impl Ui {
                         }
                         s.draft.items = selection;
                     }
-                    Panel::Feed => {
+                    Panel::Feed | Panel::Models => {
                         s.begin(env, a, path, Model, String::new());
                     }
                     _ => {}
@@ -1048,12 +1180,18 @@ impl Ui {
         }
         v.render(env, a, s)
     }
-    pub(super) fn poll_chat(
-        &mut self,
-        env: &mut JNIEnv,
-        a: &JObject,
-        _store: &Store,
-    ) -> Result<()> {
+    pub(super) fn poll_chat(&mut self, env: &mut JNIEnv, a: &JObject, store: &Store) -> Result<()> {
+        if self.chat.recipient.is_none() && self.chat.poll_boot(env, &self.private_dir) {
+            if self
+                .chat_views
+                .as_ref()
+                .is_some_and(|v| v.panel == Panel::Models)
+            {
+                self.panel(env, a, store, Panel::Models)?;
+            } else if let Some(v) = self.chat_views.as_ref() {
+                v.render(env, a, &self.chat)?;
+            }
+        }
         let views = &mut self.chat_views;
         if let Some(v) = views {
             v.position(env)?;
@@ -1067,13 +1205,30 @@ impl Ui {
                 v.render(env, a, s)?;
             }
         }
-        if let Some(result) = s.reader.as_ref().and_then(|r| r.poll()) {
+        if let Some(result) = s
+            .waiting
+            .as_ref()
+            .and_then(|w| w.take())
+            .or_else(|| s.reader.as_ref().and_then(|r| r.poll()))
+        {
+            s.waiting = None;
+            if let Some(target) = s.recipient.take().and_then(|w| w.upgrade()) {
+                s.reader = None;
+                return target.deliver(env, a, result);
+            }
             s.reader = None;
             match result {
                 Ok(file) => {
+                    s.status.clear();
                     s.draft.file = Some(Arc::new(file));
                 }
-                Err(msg) => s.status = msg.into(),
+                Err(msg) => {
+                    s.status = if s.draft.file.is_some() {
+                        format!("{msg} Остался прежний файл.")
+                    } else {
+                        msg.into()
+                    }
+                }
             }
             if let Some(v) = views {
                 v.render(env, a, s)?;
@@ -1109,9 +1264,9 @@ impl Ui {
         }
         let mut reset = false;
         match result {
-            Ok(Outcome::Models(models)) => {
-                s.models = models;
-                s.index = 0;
+            Ok(Outcome::Models(owner, models)) => {
+                s.catalog.update(owner, models);
+                s.remember(env, &self.private_dir);
                 s.active = true;
             }
             Ok(Outcome::Answer(answer)) => {
@@ -1149,6 +1304,7 @@ impl Ui {
             }
             Ok(Outcome::Logout(revoked)) => {
                 *s = Assistant::default();
+                s.loaded = true;
                 s.voice.dir = self.private_dir.join("whisper-tiny");
                 s.voice.giga_dir = self.private_dir.join("gigaam-v3");
                 reset = true;
@@ -1192,6 +1348,11 @@ impl Ui {
 }
 
 impl Ui {
+    pub(in crate::android) fn resume_attachment(&mut self) {
+        if self.chat.waiting.as_ref().is_some_and(|w| !w.ready()) {
+            self.chat.waiting = None;
+        }
+    }
     pub(in crate::android) fn open_chat_text(&mut self, content: String) {
         match crate::conversation::shared_draft(&content) {
             Ok(text) => self.chat.draft.text = text.into(),
@@ -1200,7 +1361,10 @@ impl Ui {
     }
     pub(in crate::android) fn open_chat_file(&mut self, input: Result<chat_file::Reader>) {
         match input {
-            Ok(reader) => self.chat.reader = Some(Rc::new(reader)),
+            Ok(reader) => {
+                self.chat.recipient = chat_file::Waiting::receiver();
+                self.chat.reader = Some(Rc::new(reader));
+            }
             Err(_) => {
                 self.chat.status =
                     "Выбери локальный файл в «Загрузках» и поделись им с ассистентом.".into()

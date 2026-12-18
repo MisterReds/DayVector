@@ -160,3 +160,23 @@ fn series_survives_retry_restart_completion_and_export() {
     drop(db);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn assistant_context_visibility_respects_day_and_note_permission() {
+    let mut db = Store::open(Path::new(":memory:")).unwrap();
+    let day = TimeSpan::new(100, 200).unwrap();
+    let later = TimeSpan::new(4000, 5000).unwrap();
+    assert!(!db.has_chat_context(&[day]).unwrap());
+    db.commit_planned(card(None, 150), None, None, None).unwrap();
+    assert!(db.has_chat_context(&[day]).unwrap());
+    assert!(!db.has_chat_context(&[later]).unwrap());
+    let note = planner_local_store::EntryText {
+        title: "Title".into(),
+        kind: "note".into(),
+        body: "Body".into(),
+    };
+    db.save_entry(None, &note, false, false).unwrap();
+    assert!(!db.has_chat_context(&[later]).unwrap());
+    db.save_entry(None, &note, true, false).unwrap();
+    assert!(db.has_chat_context(&[later]).unwrap());
+}

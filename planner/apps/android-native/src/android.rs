@@ -221,7 +221,8 @@ unsafe extern "C" fn dispatch(fd: c_int, _events: c_int, data: *mut c_void) -> c
 }
 
 unsafe extern "C" fn resume(activity: *mut ANativeActivity) {
-    if let Some(s) = unsafe { (*activity).instance.cast::<State>().as_ref() } {
+    if let Some(s) = unsafe { (*activity).instance.cast::<State>().as_mut() } {
+        s.ui.resume_attachment();
         s.arm(true);
     }
 }
