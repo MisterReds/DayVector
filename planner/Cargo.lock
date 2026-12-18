@@ -701,6 +701,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "planner-android-native"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "dayvector-sync-client",
  "jni",
  "libc",
@@ -708,9 +709,12 @@ dependencies = [
  "planner-domain",
  "planner-local-store",
  "planner-mod-contract",
+ "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "url",
+ "uuid",
  "zeroize",
 ]
 

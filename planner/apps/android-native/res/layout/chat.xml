@@ -1,0 +1,29 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <ToggleButton android:id="@+id/chat_back" style="@style/PlannerSecondaryButton" android:layout_width="wrap_content" android:layout_height="48dp" android:textOn="Назад" android:textOff="Назад"/>
+        <TextView style="@style/PlannerTitle" android:layout_width="0dp" android:layout_weight="1" android:textSize="24sp" android:gravity="end" android:text="Ассистент"/>
+    </LinearLayout>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content">
+            <TextView android:id="@+id/chat_status" style="@style/PlannerBody" android:paddingVertical="12dp" android:accessibilityLiveRegion="polite"/>
+            <ToggleButton android:id="@+id/chat_cancel" style="@style/SettingsRow" android:textOff="Отменить вход" android:textOn="Отменить вход"/>
+            <LinearLayout android:id="@+id/chat_intro" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:background="@drawable/ink" android:padding="20dp">
+                <TextView style="@style/PlannerTitle" android:textColor="#FFFFFF" android:text="Обсудим день?"/>
+                <TextView style="@style/PlannerBody" android:textColor="#FFFFFF" android:paddingVertical="12dp" android:text="Задай вопрос о плане или заметках. Вход через браузер. Действуют лимиты плана ChatGPT."/>
+                <ToggleButton android:id="@+id/chat_login" style="@style/PlannerSecondaryButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:textAllCaps="false" android:minHeight="52dp" android:textOn="Continue with ChatGPT" android:textOff="Continue with ChatGPT"/>
+            </LinearLayout>
+            <ToggleButton android:id="@+id/chat_model" style="@style/SettingsRow"/>
+            <TextView android:id="@+id/chat_hint" style="@style/PlannerBody" android:paddingVertical="12dp" android:text="Вставки можно изменить. OpenAI получит сообщение и до четырёх прошлых пар реплик. «Новый чат» очистит диалог и черновик."/>
+            <TextView android:id="@+id/chat_history" style="@style/PlannerBody" android:layout_marginVertical="8dp" android:padding="14dp" android:background="@drawable/planner_card_button" android:textIsSelectable="true" android:lineSpacingExtra="4dp" android:textColor="@color/planner_text"/>
+            <ToggleButton android:id="@+id/chat_clear" style="@style/SettingsRow" android:textOn="Новый чат" android:textOff="Новый чат"/>
+            <ToggleButton android:id="@+id/chat_logout" style="@style/SettingsRow" android:textOn="Выйти из ChatGPT" android:textOff="Выйти из ChatGPT"/>
+        </LinearLayout>
+    </ScrollView>
+    <ToggleButton android:id="@+id/chat_usage" style="@style/PlannerTabButton" android:layout_width="match_parent" android:layout_height="48dp" android:textAllCaps="false" android:textOn="План ChatGPT · Manage usage" android:textOff="План ChatGPT · Manage usage"/>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+        <ToggleButton android:id="@+id/chat_day" style="@style/PlannerSecondaryButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp" android:textAllCaps="false" android:textOn="+ Сегодня" android:textOff="+ Сегодня"/>
+        <ToggleButton android:id="@+id/chat_notes" style="@style/PlannerSecondaryButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp" android:textAllCaps="false" android:textOn="+ Для ИИ" android:textOff="+ Для ИИ"/>
+    </LinearLayout>
+    <EditText android:id="@+id/chat_draft" style="@style/DawnEdit" android:layout_width="match_parent" android:layout_height="wrap_content" android:minLines="2" android:maxLines="4" android:gravity="top" android:hint="Сообщение для ChatGPT" android:inputType="textMultiLine|textCapSentences" android:imeOptions="flagNoPersonalizedLearning" android:saveEnabled="false"/>
+    <ToggleButton android:id="@+id/chat_send" style="@style/PlannerPrimaryButton" android:layout_width="match_parent" android:layout_height="50dp" android:textOn="Отправить" android:textOff="Отправить"/>
+</LinearLayout>

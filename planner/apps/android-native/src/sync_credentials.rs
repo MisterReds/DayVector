@@ -49,6 +49,9 @@ fn https_origin(raw: &str) -> Result<String> {
 
 impl Sealed {
     pub fn read(path: &Path) -> Result<Option<Self>> {
+        Self::load(path, 1024)
+    }
+    fn load(path: &Path, max: usize) -> Result<Option<Self>> {
         let file = match File::open(path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -64,7 +67,7 @@ impl Sealed {
             || value.origin != https_origin(&value.origin)?
             || value.ca.len() > MAX_CA
             || value.iv.len() != 12
-            || !(30..=1024).contains(&value.encrypted_token.len())
+            || !(30..=max).contains(&value.encrypted_token.len())
         {
             return Err("Некорректная запись подключения.".into());
         }
@@ -97,6 +100,33 @@ impl Sealed {
                 "Смена сервера пока заблокирована: очередь привязана к прежнему адресу.".into(),
             );
         }
+        Self::seal(env, path, origin, ca, plain, ALIAS)
+    }
+    const CHAT: &'static str = "org.misterreds.dayvector.chat.v1";
+    pub fn save_chat(env: &mut JNIEnv, path: &Path, plain: &[u8]) -> Result<()> {
+        Self::seal(
+            env,
+            path,
+            "https://api.openai.com".into(),
+            "",
+            plain,
+            Self::CHAT,
+        )?;
+        Ok(())
+    }
+    pub fn read_chat(env: &mut JNIEnv, path: &Path) -> Result<Option<Zeroizing<String>>> {
+        Self::load(path, MAX_FILE)?
+            .map(|v| v.open(env, Self::CHAT).map(Zeroizing::new))
+            .transpose()
+    }
+    fn seal(
+        env: &mut JNIEnv,
+        path: &Path,
+        origin: String,
+        ca: &str,
+        plain: &[u8],
+        alias: &str,
+    ) -> Result<Self> {
         let mut sealed = Self {
             version: 1,
             origin,
@@ -104,7 +134,7 @@ impl Sealed {
             iv: Vec::new(),
             encrypted_token: Vec::new(),
         };
-        let key = key(env, true)?;
+        let key = key(env, true, alias)?;
         let cipher = cipher(env)?;
         env.call_method(
             &cipher,
@@ -148,7 +178,10 @@ impl Sealed {
     }
 
     pub fn decrypt(&self, env: &mut JNIEnv<'_>) -> Result<String> {
-        let key = key(env, false)?;
+        self.open(env, ALIAS)
+    }
+    fn open(&self, env: &mut JNIEnv, alias: &str) -> Result<String> {
+        let key = key(env, false, alias)?;
         let cipher = cipher(env)?;
         let iv = env.byte_array_from_slice(&self.iv)?;
         let spec = env.new_object(
@@ -213,9 +246,9 @@ fn cipher<'a>(env: &mut JNIEnv<'a>) -> Result<JObject<'a>> {
         )?
         .l()?)
 }
-fn key<'a>(env: &mut JNIEnv<'a>, generate: bool) -> Result<JObject<'a>> {
+fn key<'a>(env: &mut JNIEnv<'a>, generate: bool, name: &str) -> Result<JObject<'a>> {
     let provider = env.new_string("AndroidKeyStore")?;
-    let alias = env.new_string(ALIAS)?;
+    let alias = env.new_string(name)?;
     let ks = env
         .call_static_method(
             "java/security/KeyStore",

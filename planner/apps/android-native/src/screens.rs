@@ -1,3 +1,5 @@
+#[path = "chat_ui.rs"]
+mod chat_ui;
 #[path = "knowledge_ui.rs"]
 mod knowledge_ui;
 use planner_local_store::EntryFilter;
@@ -69,6 +71,7 @@ fn received_plan_text(snapshot: &serde_json::Value) -> String {
 pub enum Page {
     #[default]
     Today,
+    Chat,
     Day(i64),
     Week(i64),
     Month(i64),
@@ -92,6 +95,7 @@ pub enum Page {
     NewSubtask(String),
 }
 enum Action {
+    Chat(chat_ui::Command),
     Knowledge(knowledge_ui::Command),
     Quick,
     Expand(GlobalRef),
@@ -171,6 +175,8 @@ struct Card {
 }
 #[derive(Default)]
 pub struct Ui {
+    chat: chat_ui::Assistant,
+    composer: Option<GlobalRef>,
     page: Page,
     refresh_at: i64,
     archive_new: Option<GlobalRef>,
@@ -392,6 +398,7 @@ impl Ui {
         // Prepare complete replacement before detaching the existing page/draft.
         let mut next = Self {
             page: page.clone(),
+            chat: self.chat.clone(),
             history: self.history.clone(),
             pending_mod: self.pending_mod.clone(),
             mod_rollback: (page == Page::Mods).then(|| self.mod_rollback.clone()).flatten(),
@@ -404,6 +411,7 @@ impl Ui {
             ..Default::default()
         };
         let layout = match page {
+            Page::Chat => "chat",
             Page::Today | Page::Day(_) => "today",
             Page::Week(_) => "week",
             Page::Month(_) => "month",
@@ -423,7 +431,7 @@ impl Ui {
         let root = inflate(env, a, layout)?;
         let quick=matches!(page,Page::Card(None)) && !matches!(self.page,Page::Drafts)
             && store.draft("new")?.is_none();
-        if let Page::Note(ref id)=page {
+        if page==Page::Chat { next.build_chat(env,a,&root)?; } else if let Page::Note(ref id)=page {
             next.note_editor(env,a,&root,store,id.as_deref())?;
         } else if matches!(page, Page::Card(_) | Page::NewSubtask(_) | Page::Copy(_)) {
             let (card_id, parent_id) = match page {
@@ -495,6 +503,7 @@ impl Ui {
             } else if matches!(page, Page::Drafts | Page::Trash) {
                 next.editor_lists(env,a,&root,store,page==Page::Trash)?;
             } else if page == Page::Settings {
+                next.bind(env,a,&root,"open_chat",Action::Push(Page::Chat))?;
                 for (id, target) in [
                     ("sync_settings", Page::Sync),
                     ("data_transfer", Page::Transfer),
@@ -525,6 +534,7 @@ impl Ui {
                 next.build_mods(env, a, &root, store)?;
             } else if matches!(page, Page::Today | Page::Day(_)) {
                 let now = time::now();
+                next.bind(env,a,&root,"open_chat",Action::Push(Page::Chat))?;
                 let actual = time::day(now)?;
                 let today = if let Page::Day(at) = page { time::day(at)? } else { actual };
                 next.refresh_at=now-now%60+60;
@@ -718,7 +728,7 @@ impl Ui {
         // Do not steal autofocus to the first field and open IME on navigation.
         set_bool(env, &root, "setFocusableInTouchMode", true)?;
         env.call_method(&root, "requestFocus", "()Z", &[])?;
-        if self.card.is_some() || self.note.is_some() || matches!(self.page, Page::Notes(_,_) | Page::Search(_) | Page::Inbox) { dawn::hide_keyboard(env,a)?; }
+        if self.page==Page::Chat || self.card.is_some() || self.note.is_some() || matches!(self.page, Page::Notes(_,_) | Page::Search(_) | Page::Inbox) { dawn::hide_keyboard(env,a)?; }
         if quick {dawn::overlay(env,a,&root)?;}else{set_content(env,a,&root)?;}
         *self = next;
         Ok(())
@@ -1018,6 +1028,7 @@ impl Ui {
             }
         }
         if let Some(note)=self.note.as_mut(){ note.checkpoint(env,store,false)?; }
+        self.poll_chat(env,a,store)?;
         self.poll_sync(env, a, store)?;
         self.poll_transfer(env, a, store)?;
         if let Some(picker) = self.picker.as_ref() {
@@ -1062,6 +1073,7 @@ impl Ui {
                 }
             }
             match &b.action {
+                Action::Chat(command)=>{let c=*command; self.chat_command(env,a,store,c)?;}
                 Action::Knowledge(command)=>{
                     let command=command.clone();
                     self.knowledge_command(env,a,store,&command)?;

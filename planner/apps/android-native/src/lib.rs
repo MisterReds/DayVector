@@ -10,3 +10,6 @@ mod filters;
 
 #[cfg(any(target_os = "android", test))]
 mod startup;
+
+#[cfg(any(target_os = "android", test))]
+mod chat;

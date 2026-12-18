@@ -34,6 +34,15 @@
                         android:textColor="#FFFFFF"
                         android:letterSpacing="-0.03" />
                     <ToggleButton
+                        android:id="@+id/open_chat" style="@style/DawnButton"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:textOn=""
+                        android:textOff=""
+                        android:drawableStart="@drawable/ico_chat"
+                        android:paddingHorizontal="13dp"
+                        android:contentDescription="Ассистент" />
+                    <ToggleButton
                         android:id="@+id/open_settings" style="@style/DawnButton"
                         android:layout_width="48dp"
                         android:layout_height="48dp"

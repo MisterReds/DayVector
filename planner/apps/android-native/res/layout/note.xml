@@ -30,7 +30,7 @@
                 android:layout_height="wrap_content" android:minHeight="52dp" android:text="Использовать в контексте ИИ"
                 android:buttonTint="#047467" android:textColor="@color/planner_text" android:textSize="16sp" />
             <TextView android:id="@+id/note_privacy" style="@style/PlannerBody" android:textSize="14sp"
-                android:text="Сейчас записи хранятся на устройстве. Отмеченные появятся в разделе «Для ИИ». Отправки в чат пока нет." />
+                android:text="Кнопка «+ Для ИИ» добавляет отмеченные записи в черновик. Текст получит OpenAI после отправки сообщения. Отзыв разрешения не удаляет уже вставленный текст." />
             <ToggleButton android:id="@+id/note_reset" style="@style/DawnButton"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:textColor="@color/planner_overdue" android:textOn="Сбросить изменения" android:textOff="Сбросить изменения" />
