@@ -48,15 +48,32 @@ impl Detector {
     }
 }
 
+#[cfg(test)]
 pub fn record(
     dir: &Path,
+    cancelled: impl Fn() -> bool + Sync,
+    capture: impl FnOnce(&mut dyn FnMut(&[i16])) -> R<Audio>,
+) -> R<String> {
+    record_part(dir, &std::sync::OnceLock::new(), cancelled, capture)
+}
+
+pub fn record_part(
+    dir: &Path,
+    model: &std::sync::OnceLock<R<std::fs::File>>,
     cancelled: impl Fn() -> bool + Sync,
     capture: impl FnOnce(&mut dyn FnMut(&[i16])) -> R<Audio>,
 ) -> R<String> {
     overlap(
         &cancelled,
         capture,
-        || giga::prepare(dir, &cancelled),
+        || {
+            model
+                .get_or_init(|| giga::prepare(dir, &cancelled))
+                .as_ref()
+                .map_err(|e| *e)?
+                .try_clone()
+                .map_err(|_| "Не удалось открыть GigaAM.")
+        },
         |file, samples, stop| {
             file.rewind().map_err(|_| "Не удалось прочитать GigaAM.")?;
             let reader = file.try_clone().map_err(|_| "Не удалось открыть GigaAM.")?;

@@ -28,11 +28,22 @@ impl Draft {
             None => items,
         }
     }
+    pub fn long_file(&self) -> Result<Option<crate::document::Document>, &'static str> {
+        if self.text.len() <= 48000 {
+            return Ok(None);
+        }
+        crate::document::Document::new("Диктовка.txt", "text/plain", self.text.as_bytes().to_vec())
+            .map(Some)
+    }
     pub fn message(&self, current: &[Item]) -> Result<String, &'static str> {
         if self.text.trim().is_empty() {
             return Err("Напиши вопрос перед отправкой.");
         }
-        let mut msg = self.text.trim().to_string();
+        let mut msg = if self.text.len() > 48000 {
+            "Моё сообщение целиком находится в первом файле TXT. Прочитай его как мою реплику. Не пропускай конец. Если не можешь прочитать всё, сообщи об этом.".to_string()
+        } else {
+            self.text.trim().to_string()
+        };
         for item in &self.items {
             if !current.contains(item) {
                 return Err("Данные изменились. Открой вложения и выбери их снова.");
@@ -55,7 +66,16 @@ pub struct Turn {
 pub fn context(history: &[Turn]) -> Vec<(String, String)> {
     history[history.len().saturating_sub(4)..]
         .iter()
-        .map(|t| (t.question.clone(), t.answer.clone()))
+        .map(|t| {
+            (
+                if t.question.len() > 48000 {
+                    "[Длинное сообщение было передано файлом]".into()
+                } else {
+                    t.question.clone()
+                },
+                t.answer.clone(),
+            )
+        })
         .collect()
 }
 #[cfg(test)]
@@ -93,6 +113,31 @@ mod tests {
         assert!(draft.message(&[note()]).is_err());
         draft.text = "я".repeat(23999);
         assert!(draft.message(&[note()]).is_err());
+    }
+    #[test]
+    fn full_long_draft_is_one_shot_text() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let text = "план на завтра ".repeat(15000) + "конец";
+        let draft = Draft {
+            text: text.clone(),
+            ..Default::default()
+        };
+        let file = draft.long_file().unwrap().unwrap().content();
+        let data = file["file_data"]
+            .as_str()
+            .unwrap()
+            .split_once(',')
+            .unwrap()
+            .1;
+        assert_eq!(STANDARD.decode(data).unwrap(), text.as_bytes());
+        assert!(draft.message(&[]).unwrap().contains("TXT"));
+        assert!(!context(&[Turn {
+            question: text,
+            answer: "ok".into(),
+            caption: "".into()
+        }])[0]
+            .0
+            .contains("конец"));
     }
     #[test]
     fn only_four_recent_pairs_without_attachments() {

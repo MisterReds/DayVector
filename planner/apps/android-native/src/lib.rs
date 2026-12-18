@@ -31,3 +31,5 @@ mod giga;
 mod giga_install;
 #[cfg(any(target_os = "android", test))]
 mod early;
+#[cfg(any(target_os = "android", test))]
+mod dictation;

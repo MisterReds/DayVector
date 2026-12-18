@@ -28,7 +28,7 @@ const DAMAGED: &str = "Модель повреждена. Нажмите мик�
 const NETWORK: &str = "Не удалось скачать Whisper. Проверьте сеть и повторите.";
 const STORAGE: &str = "Не удалось сохранить модель. Проверьте свободное место.";
 const ERROR: &str = "Не удалось распознать запись на телефоне.";
-const QUIET: &str = "Не слышно речи. Попробуйте ещё раз ближе к микрофону.";
+pub const QUIET: &str = "Не слышно речи. Попробуйте ещё раз ближе к микрофону.";
 const CANCEL: &str = "Отменено";
 
 pub fn installed(dir: &Path) -> bool {
@@ -201,19 +201,15 @@ pub fn check_recording(samples: &[i16]) -> Result<()> {
 pub fn quiet(sample: i16) -> bool {
     sample.unsigned_abs() <= 64
 }
-// Drop only sustained near-silence at the edges. Keep a 280 ms margin
-// and never alter pauses inside an utterance. Align with GigaAM's 40 ms grid.
+// Make the retained margin independent of the point where a previous
+// segment ended. Preserve soft onsets, endings and all internal pauses.
 pub fn trim_edges(pcm: &[i16]) -> &[i16] {
-    const HOP: usize = 640;
-    const GUARD: usize = 7;
-    let voiced = |chunk: &[i16]| chunk.iter().any(|s| !quiet(*s));
-    let Some(first) = pcm.chunks(HOP).position(voiced) else {
+    const GUARD: usize = RATE * 3 / 10;
+    let Some(start) = pcm.iter().position(|&v| !quiet(v)) else {
         return pcm;
     };
-    let last = pcm.chunks(HOP).rposition(voiced).unwrap_or(first);
-    let from = first.saturating_sub(GUARD) * HOP;
-    let to = ((last + 1 + GUARD) * HOP).min(pcm.len());
-    &pcm[from..to]
+    let end = pcm.iter().rposition(|&v| !quiet(v)).unwrap_or(start) + 1;
+    &pcm[start.saturating_sub(GUARD)..(end + GUARD).min(pcm.len())]
 }
 pub fn transcribe(dir: &Path, samples: &[i16], cancel: impl Fn() -> bool) -> Result<String> {
     check_recording(samples)?;
@@ -277,9 +273,9 @@ mod tests {
         pcm[RATE] = 1000;
         pcm[RATE * 8] = 1000;
         let trimmed = trim_edges(&pcm);
-        assert_eq!(trimmed.len(), RATE * 7 + 15 * 640);
-        assert_eq!(trimmed[7 * 640], 1000);
-        assert_eq!(trimmed[7 * 640 + RATE * 7], 1000);
+        assert_eq!(trimmed.len(), RATE * 7 + 2 * 4800 + 1);
+        assert_eq!(trimmed[4800], 1000);
+        assert_eq!(trimmed[4800 + RATE * 7], 1000);
         assert_eq!(trim_edges(&[0; 300]), &[0; 300]);
     }
     #[test]

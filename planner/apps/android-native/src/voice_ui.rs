@@ -1,6 +1,7 @@
 use super::*;
+use crate::dictation::{self, Model as Engine, Transcript};
 use crate::giga_install as giga;
-use crate::voice::{self, LIMIT, RATE};
+use crate::voice::{self, RATE};
 use jni::JavaVM;
 use std::{
     path::PathBuf,
@@ -16,7 +17,9 @@ static ACCESS_VOICE: Mutex<()> = Mutex::new(());
 pub(super) struct Voice {
     pub(super) dir: PathBuf,
     pub(super) giga_dir: PathBuf,
-    setup: bool,
+    partial: String,
+    processed: u64,
+    confirm: Option<Instant>,
     job: Option<Rc<Worker>>,
     title: String,
     decoding: Option<Instant>,
@@ -26,6 +29,8 @@ struct Worker {
     cancel: Arc<AtomicBool>,
     finish: Arc<AtomicBool>,
     recording: bool,
+    engine: Engine,
+    started: Instant,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -35,14 +40,15 @@ impl Drop for Worker {
 enum Event {
     Progress(String),
     Decoding(Instant),
-    Done(R<Option<String>>),
+    Partial(u64, String),
+    Done(R<Option<Transcript>>),
 }
 
 impl Ui {
     pub(crate) fn stop_voice(&self) {
         if let Some(job) = &self.chat.voice.job {
             if job.recording && self.chat.voice.decoding.is_none() {
-                job.cancel.store(true, Ordering::Release);
+                job.finish.store(true, Ordering::Release);
             }
         }
     }
@@ -104,7 +110,21 @@ fn permitted(env: &mut JNIEnv, a: &JObject) -> Result<bool> {
 
 impl Voice {
     pub(super) fn open(&self) -> bool {
-        self.setup || self.job.is_some()
+        self.job.is_some()
+    }
+    pub(super) fn selected(&self) -> Option<Engine> {
+        Engine::load(
+            self.dir.parent()?,
+            giga::installed(&self.giga_dir),
+            voice::installed(&self.dir),
+        )
+    }
+    fn choose(&self, model: Engine) -> String {
+        if self.dir.parent().is_some_and(|dir| model.save(dir).is_ok()) {
+            format!("{} · микрофон готов", model.name())
+        } else {
+            "Не удалось сохранить выбор модели.".into()
+        }
     }
     pub(super) fn render(
         &self,
@@ -113,61 +133,73 @@ impl Voice {
         root: &JObject,
         settings: bool,
     ) -> Result<()> {
-        let forget = view(env, a, root, "chat_forget_voice")?;
-        visible(env, &forget, settings && self.dir.is_dir())?;
-        let forget = view(env, a, root, "chat_forget_giga")?;
-        visible(env, &forget, settings && self.giga_dir.is_dir())?;
-        let strip = view(env, a, root, "voice_box")?;
-        visible(env, &strip, self.open())?;
-        if !self.open() {
-            return Ok(());
+        let settings = settings && !self.open();
+        for (id, show) in [
+            ("voice_settings", settings),
+            ("chat_forget_voice", settings && self.dir.is_dir()),
+            ("chat_forget_giga", settings && self.giga_dir.is_dir()),
+            ("voice_box", self.open()),
+        ] {
+            let item = view(env, a, root, id)?;
+            visible(env, &item, show)?;
+        }
+        if settings {
+            let chosen = self.selected();
+            for (id, model, ready, size) in [
+                (
+                    "voice_giga",
+                    Engine::Giga,
+                    giga::installed(&self.giga_dir),
+                    "183 МБ",
+                ),
+                (
+                    "voice_whisper",
+                    Engine::Whisper,
+                    voice::installed(&self.dir),
+                    "26 МБ",
+                ),
+            ] {
+                let button = view(env, a, root, id)?;
+                let name = model.name();
+                let label = if !ready {
+                    format!("Скачать {name} · {size}")
+                } else if chosen == Some(model) {
+                    format!("✓  {name} · выбрано")
+                } else {
+                    format!("Выбрать {name}")
+                };
+                button_text(env, &button, &label)?;
+            }
         }
         let recording = self.job.as_ref().is_some_and(|j| j.recording) && self.decoding.is_none();
+        set_bool(env, root, "setKeepScreenOn", recording)?;
+        let Some(job) = &self.job else { return Ok(()) };
         let done = view(env, a, root, "voice_done")?;
         visible(env, &done, recording)?;
         button_text(env, &done, "В текст")?;
-        for id in ["voice_giga", "voice_external", "voice_whisper"] {
-            let button = view(env, a, root, id)?;
-            visible(env, &button, self.setup)?;
-            if self.setup && id == "voice_giga" {
-                button_text(
-                    env,
-                    &button,
-                    if giga::installed(&self.giga_dir) {
-                        "Записать · GigaAM"
-                    } else {
-                        "Скачать GigaAM · 183 МБ"
-                    },
-                )?;
-            }
-            if self.setup && id == "voice_whisper" {
-                button_text(
-                    env,
-                    &button,
-                    if voice::installed(&self.dir) {
-                        "Записать · Whisper Tiny"
-                    } else {
-                        "Скачать Whisper Tiny · 26 МБ"
-                    },
-                )?;
-            }
-        }
         dawn::field(env, a, root, "voice_title", &self.title)?;
-        dawn::field(
-            env,
-            a,
-            root,
-            "voice_info",
-            if self.setup {
-                "GigaAM лучше понимает русскую речь. Whisper Tiny занимает меньше места. Обе модели работают на телефоне после загрузки с Hugging Face. Из ChatGPT текст нужно скопировать."
-            } else if recording {
-                "Идёт запись · до 30 секунд"
-            } else if self.decoding.is_some() {
-                "Текст появится в поле сообщения"
-            } else {
-                "После загрузки выберите «Записать»"
-            },
-        )
+        self.details(env, a, root, job)
+    }
+    fn details(&self, env: &mut JNIEnv, a: &JObject, root: &JObject, job: &Worker) -> Result<()> {
+        let preview = view(env, a, root, "voice_partial")?;
+        visible(env, &preview, !self.partial.is_empty())?;
+        set_text(env, &preview, &self.partial)?;
+        let info = if self.confirm.is_some() {
+            "Нажми «Отмена» ещё раз, чтобы удалить всю запись.".into()
+        } else if !job.recording {
+            "После загрузки модель будет выбрана".into()
+        } else if self.processed > 0 {
+            format!(
+                "{} · обработано до {}",
+                job.engine.name(),
+                dictation::clock(self.processed)
+            )
+        } else if self.decoding.is_some() {
+            "Текст появится в черновике".into()
+        } else {
+            format!("Идёт запись · {}", job.engine.name())
+        };
+        dawn::field(env, a, root, "voice_info", &info)
     }
 
     pub(super) fn command(
@@ -180,12 +212,22 @@ impl Voice {
         use Command::*;
         match c {
             VoiceCancel | Back => {
+                if self
+                    .job
+                    .as_ref()
+                    .is_some_and(|j| j.recording && j.started.elapsed() >= Duration::from_secs(30))
+                    && !self
+                        .confirm
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+                {
+                    self.confirm = Some(Instant::now());
+                    return Ok(());
+                }
                 self.job = None;
-                self.setup = false;
+                self.partial.clear();
                 status.clear();
             }
-            External if self.setup => {
-                self.setup = false;
+            External if !self.open() => {
                 *status = if launch_chatgpt(env, a).is_ok() {
                     "Вставьте расшифровку из ChatGPT в поле сообщения."
                 } else {
@@ -195,6 +237,7 @@ impl Voice {
                 .into();
             }
             VoiceDone => {
+                self.confirm = None;
                 if let Some(job) = &self.job {
                     job.finish.store(true, Ordering::Release)
                 }
@@ -220,29 +263,10 @@ impl Voice {
             Mic if !self.open() => {
                 dawn::hide_keyboard(env, a)?;
                 status.clear();
-                self.setup = true;
-                self.title = "Голосовой ввод".into();
-            }
-            Giga | Whisper if self.setup => {
-                status.clear();
-                let large = c == Giga;
-                let ready = if large {
-                    giga::installed(&self.giga_dir)
-                } else {
-                    voice::installed(&self.dir)
-                };
-                if !ready {
-                    self.setup = false;
-                    self.start(None, status, large);
-                } else {
+                if let Some(model) = self.selected() {
                     match permitted(env, a) {
-                        Ok(true) => {
-                            self.setup = false;
-                            self.start(Some(env.get_java_vm()?), status, large);
-                        }
-                        Ok(false) => {
-                            *status = "После разрешения нажмите «Записать». Изменить доступ можно в настройках Android.".into()
-                        }
+                        Ok(true) => self.start(Some(env.get_java_vm()?), status, model),
+                        Ok(false) => *status = "Разреши доступ и нажми на микрофон ещё раз.".into(),
                         Err(_) => {
                             let _ = env.exception_clear();
                             *status = MIC.into();
@@ -250,12 +274,29 @@ impl Voice {
                     }
                 }
             }
+            Giga | Whisper if !self.open() => {
+                let (model, ready) = if c == Giga {
+                    (Engine::Giga, giga::installed(&self.giga_dir))
+                } else {
+                    (Engine::Whisper, voice::installed(&self.dir))
+                };
+                status.clear();
+                if ready {
+                    *status = self.choose(model);
+                } else {
+                    self.start(None, status, model);
+                }
+            }
             _ => {}
         }
         Ok(())
     }
 
-    fn start(&mut self, vm: Option<JavaVM>, status: &mut String, large: bool) {
+    fn start(&mut self, vm: Option<JavaVM>, status: &mut String, engine: Engine) {
+        let large = engine == Engine::Giga;
+        self.confirm = None;
+        self.partial.clear();
+        self.processed = 0;
         let recording = vm.is_some();
         let (tx, events) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -263,6 +304,8 @@ impl Voice {
         let job = Worker {
             events,
             recording,
+            engine,
+            started: Instant::now(),
             cancel: cancel.clone(),
             finish: finish.clone(),
         };
@@ -281,7 +324,7 @@ impl Voice {
         .into();
         let run = move || {
             let cancelled = || cancel.load(Ordering::Acquire);
-            let work = || -> R<Option<String>> {
+            let work = || -> R<Option<Transcript>> {
                 let _guard = ACCESS_VOICE
                     .try_lock()
                     .map_err(|_| "Предыдущая операция завершается. Попробуйте ещё раз.")?;
@@ -289,20 +332,22 @@ impl Voice {
                     return Err(CANCEL);
                 }
                 if let Some(vm) = vm {
-                    let capture = |observe: &mut dyn FnMut(&[i16])| {
-                        let samples = record(&vm, &tx, &cancel, &finish, observe)?;
-                        if cancelled() {
-                            return Err(CANCEL);
-                        }
-                        let _ = tx.send(Event::Decoding(Instant::now()));
-                        Ok(samples)
-                    };
-                    if large {
-                        crate::early::record(&dir, cancelled, capture).map(Some)
-                    } else {
-                        let samples = capture(&mut |_| {})?;
-                        voice::transcribe(&dir, &samples, cancelled).map(Some)
-                    }
+                    dictation::run(
+                        &dir,
+                        engine,
+                        cancelled,
+                        |sink| {
+                            let result = record(&vm, &tx, &cancel, &finish, sink);
+                            let _ = tx.send(Event::Decoding(Instant::now()));
+                            result
+                        },
+                        |seconds, text| {
+                            let mut tail = text.chars().rev().take(110).collect::<Vec<_>>();
+                            tail.reverse();
+                            let _ = tx.send(Event::Partial(seconds, tail.into_iter().collect()));
+                        },
+                    )
+                    .map(Some)
                 } else {
                     let percent = std::cell::Cell::new(0);
                     let progress = |n| {
@@ -346,6 +391,13 @@ impl Voice {
         };
         let mut progress = false;
         let mut redraw = false;
+        if self
+            .confirm
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
+        {
+            self.confirm = None;
+            redraw = true;
+        }
         loop {
             let event = if job.cancel.load(Ordering::Acquire) {
                 Event::Done(Err(CANCEL))
@@ -357,6 +409,11 @@ impl Voice {
                 }
             };
             match event {
+                Event::Partial(t, tail) => {
+                    self.partial = tail;
+                    self.processed = t;
+                    self.details(env, a, root, job)?;
+                }
                 Event::Progress(label) => {
                     self.title = label;
                     progress = true;
@@ -367,22 +424,30 @@ impl Voice {
                     redraw = true;
                 }
                 Event::Done(result) => {
+                    let engine = job.engine;
                     self.job = None;
+                    self.partial.clear();
                     *status = match result {
                         Ok(Some(words)) => {
                             if !text.is_empty() && !text.ends_with(char::is_whitespace) {
                                 text.push(' ')
                             }
-                            text.push_str(&words);
+                            text.push_str(&words.text);
                             let elapsed = self
                                 .decoding
                                 .take()
                                 .map(|t| t.elapsed().as_secs_f32())
                                 .unwrap_or_default();
-                            format!("Готово за {:.1} с · Проверьте текст", elapsed)
-                                .replace('.', ",")
+                            if let Some(warning) = words.warning {
+                                format!("Сохранена часть записи. {warning}")
+                            } else if text.len() > 48000 {
+                                "Длинный текст будет отправлен как TXT. Проверь его.".into()
+                            } else {
+                                format!("Готово за {:.1} с · Проверьте текст", elapsed)
+                                    .replace('.', ",")
+                            }
                         }
-                        Ok(None) => "Модель готова. Нажмите микрофон и выберите «Записать».".into(),
+                        Ok(None) => self.choose(engine),
                         Err(msg) => msg.into(),
                     };
                     return Ok(true);
@@ -392,7 +457,7 @@ impl Voice {
         if let Some(start) = self.decoding {
             let elapsed = start.elapsed().as_secs();
             if elapsed > 0 {
-                let label = format!("Распознаю · {}:{:02}", elapsed / 60, elapsed % 60);
+                let label = format!("Распознаю · {}", dictation::clock(elapsed));
                 if self.title != label {
                     self.title = label;
                     progress = true;
@@ -413,8 +478,8 @@ fn record(
     tx: &mpsc::Sender<Event>,
     cancel: &AtomicBool,
     finish: &AtomicBool,
-    observe: &mut dyn FnMut(&[i16]),
-) -> R<Zeroizing<Vec<i16>>> {
+    sink: &mut dictation::Sink,
+) -> R<()> {
     let mut env = vm.attach_current_thread().map_err(|_| MIC)?;
     let env = &mut *env;
     let mut capture = || -> jni::errors::Result<_> {
@@ -437,7 +502,7 @@ fn record(
                 JValue::Int(min.max(12800)),
             ],
         )?;
-        let result = read_pcm(env, &mic, tx, cancel, finish, observe);
+        let result = read_pcm(env, &mic, tx, cancel, finish, sink);
         if env.exception_check()? {
             env.exception_clear()?;
         }
@@ -461,9 +526,9 @@ fn read_pcm(
     tx: &mpsc::Sender<Event>,
     cancel: &AtomicBool,
     finish: &AtomicBool,
-    observe: &mut dyn FnMut(&[i16]),
-) -> jni::errors::Result<R<Zeroizing<Vec<i16>>>> {
-    let mut pcm = Zeroizing::new(Vec::with_capacity(LIMIT));
+    sink: &mut dictation::Sink,
+) -> jni::errors::Result<R<()>> {
+    let mut pcm = Zeroizing::new([0i16; 1600]);
     let buf = env.new_short_array(1600)?;
     if cancel.load(Ordering::Acquire) {
         return Ok(Err(CANCEL));
@@ -477,7 +542,7 @@ fn read_pcm(
     let mut wave = String::new();
     let mut peak = 0;
     let mut data_at = start;
-    while pcm.len() < LIMIT && start.elapsed() < Duration::from_secs(30) {
+    loop {
         if cancel.load(Ordering::Acquire) {
             return Ok(Err(CANCEL));
         }
@@ -505,11 +570,12 @@ fn read_pcm(
             continue;
         }
         data_at = Instant::now();
-        let offset = pcm.len();
-        pcm.resize((offset + n as usize).min(LIMIT), 0);
-        env.get_short_array_region(&buf, 0, &mut pcm[offset..])?;
-        observe(&pcm);
-        for s in &pcm[offset..] {
+        let input = &mut pcm[..n as usize];
+        env.get_short_array_region(&buf, 0, input)?;
+        if let Err(e) = sink.push(input) {
+            return Ok(Err(e));
+        }
+        for s in input {
             peak = peak.max(s.unsigned_abs())
         }
         if last.elapsed() >= Duration::from_millis(125) {
@@ -524,12 +590,12 @@ fn read_pcm(
                 .collect::<Vec<_>>()
                 .join(" ");
             let _ = tx.send(Event::Progress(format!(
-                "0:{:02} / 0:30    {wave}",
-                start.elapsed().as_secs()
+                "{}    {wave}",
+                dictation::clock(start.elapsed().as_secs())
             )));
             last = Instant::now();
             peak = 0;
         }
     }
-    Ok(Ok(pcm))
+    Ok(Ok(()))
 }

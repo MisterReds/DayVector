@@ -206,6 +206,11 @@ impl Assistant {
         let model = self.models.get(self.index).map(|m| m.0.clone());
         let history = context(&self.history);
         let file = self.draft.file.clone();
+        let long = if cmd == Command::Send {
+            self.draft.long_file()?
+        } else {
+            None
+        };
         let (progress, deltas) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         drop(_lock);
@@ -240,7 +245,7 @@ impl Assistant {
                             &model.ok_or("Выбери модель.")?,
                             &history,
                             &question,
-                            file.as_deref(),
+                            &long.iter().chain(file.as_deref()).collect::<Vec<_>>(),
                             |s| {
                                 let _ = progress.send(s.into());
                             },
@@ -823,6 +828,10 @@ impl Ui {
         let s = &mut self.chat;
         let path = self.private_dir.join("assistant.sealed");
         v.capture(env, s)?;
+        if c == Mic && !s.voice.open() && s.voice.selected().is_none() {
+            s.status = "Выбери модель для микрофона.".into();
+            return self.panel(env, a, store, Panel::Settings);
+        }
         if s.voice.open()
             || matches!(
                 c,
@@ -1140,6 +1149,8 @@ impl Ui {
             }
             Ok(Outcome::Logout(revoked)) => {
                 *s = Assistant::default();
+                s.voice.dir = self.private_dir.join("whisper-tiny");
+                s.voice.giga_dir = self.private_dir.join("gigaam-v3");
                 reset = true;
                 s.status = if revoked {
                     "Вы вышли из ChatGPT."

@@ -400,10 +400,10 @@ impl Profile {
         model: &str,
         history: &[(String, String)],
         message: &str,
-        file: Option<&crate::document::Document>,
+        files: &[&crate::document::Document],
         progress: impl FnMut(&str),
     ) -> R<String> {
-        let body = payload(model, history, message, file);
+        let body = payload(model, history, message, files);
         let response = send(
             http.post(format!("{RESOURCE}/responses"))
                 .bearer_auth(&self.session.as_ref().ok_or(LOGIN)?.access)
@@ -436,16 +436,25 @@ fn payload(
     model: &str,
     history: &[(String, String)],
     message: &str,
-    file: Option<&crate::document::Document>,
+    files: &[&crate::document::Document],
 ) -> Value {
     let mut input = Vec::new();
     for (q, a) in history {
         input.push(json!({"role":"user","content":q}));
         input.push(json!({"role":"assistant","content":a}));
     }
-    let content = match file {
-        Some(f) => json!([{"type":"input_text","text":message},f.content()]),
-        None => json!(message),
+    let content = if files.is_empty() {
+        json!(message)
+    } else {
+        let mut parts = vec![json!({"type":"input_text","text":message})];
+        for (index, file) in files.iter().enumerate() {
+            let mut part = file.content();
+            if index == 0 && files.len() > 1 {
+                part["filename"] = json!("dictation.txt");
+            }
+            parts.push(part);
+        }
+        Value::Array(parts)
     };
     input.push(json!({"role":"user","content":content}));
     json!({"model":model,"stream":true,"store":false,"input":input,
@@ -598,7 +607,7 @@ mod tests {
     fn plan_models_and_history() {
         let models=catalog(&json!({"models":[{"visibility":"hide","slug":"private","display_name":"H"},{"visibility":"list","slug":"visible","display_name":"Name"}]})).unwrap();
         assert_eq!(models, vec![("visible".into(), "Name".into())]);
-        let p = payload("visible", &[("Q".into(), "A".into())], "И?", None);
+        let p = payload("visible", &[("Q".into(), "A".into())], "И?", &[]);
         assert_eq!(p["input"][1]["role"], "assistant");
         assert_eq!(p["input"][2]["content"], "И?");
         assert_eq!(p["store"], false);
@@ -608,12 +617,12 @@ mod tests {
     fn document_only_on_current_question() {
         let f =
             crate::document::Document::new("secret.txt", "text/plain", b"sample".to_vec()).unwrap();
-        let p = payload("demo", &[("q".into(), "a".into())], "extract", Some(&f));
+        let p = payload("demo", &[("q".into(), "a".into())], "extract", &[&f]);
         assert_eq!(p["input"][0]["content"], "q");
         assert_eq!(p["input"][2]["content"][1]["type"], "input_file");
         assert!(!p.to_string().contains("secret.txt"));
         assert!(
-            !payload("demo", &[("extract".into(), "ok".into())], "next", None)
+            !payload("demo", &[("extract".into(), "ok".into())], "next", &[])
                 .to_string()
                 .contains("file_data")
         );
