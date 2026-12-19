@@ -18,7 +18,7 @@ impl Reader {
             Ok(r) => Some(r),
             Err(TryRecvError::Empty) if self.1.elapsed() < Duration::from_secs(15) => None,
             _ => Some(Err(
-                "Файл не открылся. Поделись локальной копией из «Загрузок».",
+                "Файл не открылся. Выбери локальную копию из «Загрузок».",
             )),
         }
     }
@@ -150,6 +150,83 @@ pub fn start(env: &mut JNIEnv, a: &JObject) -> Result<Reader> {
         )?
         .l()?;
     portable_file::verify_grant(env, a, &intent, &uri)?;
+    read_uri(env, a, &uri)
+}
+
+/// Request a single openable item. No broad storage permission or persistent grant.
+pub const PICK_DOCUMENT: i32 = 0x4456;
+pub fn pick(env: &mut JNIEnv, a: &JObject) -> Result<()> {
+    let action = env.new_string("android.intent.action.OPEN_DOCUMENT")?;
+    let intent = env.new_object(
+        "android/content/Intent",
+        "(Ljava/lang/String;)V",
+        &[JValue::Object(&action)],
+    )?;
+    let category = env.new_string("android.intent.category.OPENABLE")?;
+    env.call_method(
+        &intent,
+        "addCategory",
+        "(Ljava/lang/String;)Landroid/content/Intent;",
+        &[JValue::Object(&category)],
+    )?;
+    let ty = env.new_string("*/*")?;
+    env.call_method(
+        &intent,
+        "setType",
+        "(Ljava/lang/String;)Landroid/content/Intent;",
+        &[JValue::Object(&ty)],
+    )?;
+    let types = [
+        "text/plain",
+        "text/markdown",
+        "text/csv",
+        "text/calendar",
+        "text/tab-separated-values",
+        "application/json",
+        "application/pdf",
+        "application/zip",
+        "application/x-zip-compressed",
+        "application/x-zip",
+        "application/octet-stream",
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ];
+    let accepted = env.new_object_array(types.len() as i32, "java/lang/String", JObject::null())?;
+    for (index, mime) in types.iter().enumerate() {
+        let value = env.new_string(mime)?;
+        env.set_object_array_element(&accepted, index as i32, &value)?;
+        env.delete_local_ref(value)?;
+    }
+    let key = env.new_string("android.intent.extra.MIME_TYPES")?;
+    env.call_method(
+        &intent,
+        "putExtra",
+        "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;",
+        &[JValue::Object(&key), JValue::Object(&accepted)],
+    )?;
+    env.call_method(
+        a,
+        "startActivityForResult",
+        "(Landroid/content/Intent;I)V",
+        &[JValue::Object(&intent), JValue::Int(PICK_DOCUMENT)],
+    )?;
+    Ok(())
+}
+
+/// Only for the actual activity result, never an incoming VIEW or SEND intent.
+pub fn picked(env: &mut JNIEnv, a: &JObject, intent: &JObject) -> Result<Reader> {
+    let uri = env
+        .call_method(intent, "getData", "()Landroid/net/Uri;", &[])?
+        .l()?;
+    portable_file::verify_grant(env, a, intent, &uri)?;
+    read_uri(env, a, &uri)
+}
+
+fn read_uri(env: &mut JNIEnv, a: &JObject, uri: &JObject) -> Result<Reader> {
     let uri = env.new_global_ref(uri)?;
     let r = portable_file::resolver(env, a)?;
     let r = env.new_global_ref(r)?;
@@ -169,7 +246,11 @@ pub fn start(env: &mut JNIEnv, a: &JObject) -> Result<Reader> {
                     )?
                     .l()?,
                 );
-                let mime: String = env.get_string(&ty)?.into();
+                let mime: String = if ty.is_null() {
+                    String::new()
+                } else {
+                    env.get_string(&ty)?.into()
+                };
                 let label = name(&mut env, r.as_obj(), uri.as_obj())?;
                 let mode = env.new_string("r")?;
                 let desc = env
