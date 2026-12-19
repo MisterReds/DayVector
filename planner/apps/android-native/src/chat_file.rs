@@ -153,9 +153,93 @@ pub fn start(env: &mut JNIEnv, a: &JObject) -> Result<Reader> {
     read_uri(env, a, &uri)
 }
 
+const PICK_DOCUMENT: i32 = 0x4456;
+
+pub enum Outcome {
+    Cancelled,
+    Selected(Reader),
+    Unreadable,
+}
+pub struct Selection {
+    activity: jni::objects::GlobalRef,
+    outcome: RefCell<Option<Outcome>>,
+}
+impl Selection {
+    pub fn take(&self) -> Option<Outcome> {
+        self.outcome.borrow_mut().take()
+    }
+}
+
+// Android dispatches results on the same UI thread that started the picker.
+// Keep weak references so a discarded composer can never retain its activity.
+thread_local! {
+    static PICKERS: RefCell<Vec<Weak<Selection>>> = const { RefCell::new(Vec::new()) };
+}
+
+extern "system" fn on_activity_result(
+    mut env: JNIEnv,
+    activity: JObject,
+    request: jni::sys::jint,
+    result: jni::sys::jint,
+    data: JObject,
+) {
+    if request != PICK_DOCUMENT {
+        return;
+    }
+    let pending = PICKERS.with(|list| {
+        let mut list = list.borrow_mut();
+        let pos = list.iter().position(|entry| {
+            entry.upgrade().is_some_and(|s| {
+                env.is_same_object(s.activity.as_obj(), &activity)
+                    .unwrap_or(false)
+            })
+        })?;
+        list.swap_remove(pos).upgrade()
+    });
+    let Some(pending) = pending else {
+        return;
+    };
+    let outcome = if result != -1 {
+        // Activity.RESULT_OK
+        Outcome::Cancelled
+    } else if data.is_null() {
+        Outcome::Unreadable
+    } else {
+        match picked(&mut env, &activity, &data) {
+            Ok(reader) => Outcome::Selected(reader),
+            Err(_) => {
+                let _ = env.exception_clear();
+                Outcome::Unreadable
+            }
+        }
+    };
+    pending.outcome.replace(Some(outcome));
+}
+
+/// Register only on the app's own Activity with a matching native declaration.
+pub fn bind_result(env: &mut JNIEnv, activity: &JObject) -> Result<bool> {
+    let class = env.get_object_class(activity)?;
+    let name = JString::from(
+        env.call_method(&class, "getName", "()Ljava/lang/String;", &[])?
+            .l()?,
+    );
+    let name: String = env.get_string(&name)?.into();
+    if name != "org.misterreds.dayvector.DocumentActivity" {
+        return Ok(false);
+    }
+    env.register_native_methods(
+        class,
+        &[jni::NativeMethod {
+            name: "onActivityResult".into(),
+            sig: "(IILandroid/content/Intent;)V".into(),
+            fn_ptr: on_activity_result as *const () as *mut std::ffi::c_void,
+        }],
+    )?;
+    Ok(true)
+}
+
 /// Request a single openable item. No broad storage permission or persistent grant.
-pub const PICK_DOCUMENT: i32 = 0x4456;
-pub fn pick(env: &mut JNIEnv, a: &JObject) -> Result<()> {
+pub fn pick(env: &mut JNIEnv, a: &JObject) -> Result<Rc<Selection>> {
     let action = env.new_string("android.intent.action.OPEN_DOCUMENT")?;
     let intent = env.new_object(
         "android/content/Intent",
@@ -208,13 +292,22 @@ pub fn pick(env: &mut JNIEnv, a: &JObject) -> Result<()> {
         "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;",
         &[JValue::Object(&key), JValue::Object(&accepted)],
     )?;
+    let ticket = Rc::new(Selection {
+        activity: env.new_global_ref(a)?,
+        outcome: RefCell::new(None),
+    });
+    PICKERS.with(|list| {
+        let mut list = list.borrow_mut();
+        list.retain(|e| e.strong_count() != 0);
+        list.push(Rc::downgrade(&ticket));
+    });
     env.call_method(
         a,
         "startActivityForResult",
         "(Landroid/content/Intent;I)V",
         &[JValue::Object(&intent), JValue::Int(PICK_DOCUMENT)],
     )?;
-    Ok(())
+    Ok(ticket)
 }
 
 /// Only for the actual activity result, never an incoming VIEW or SEND intent.

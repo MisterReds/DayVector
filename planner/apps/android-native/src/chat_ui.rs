@@ -135,6 +135,7 @@ pub(super) struct Assistant {
     reader: Option<Rc<chat_file::Reader>>,
     has_context: bool,
     waiting: Option<Rc<chat_file::Waiting>>,
+    selection: Option<Rc<chat_file::Selection>>,
     recipient: Option<std::rc::Weak<chat_file::Waiting>>,
     proposal: Option<Proposal>,
     history: Vec<Turn>,
@@ -539,7 +540,7 @@ impl Views {
         use Command::*;
         let root = self.root.as_obj();
         let first_list = s.booting.is_some() && s.catalog.entries.is_empty();
-        let busy = s.job.is_some() || s.voice.open() || first_list;
+        let busy = s.job.is_some() || s.voice.open() || first_list || s.selection.is_some();
         s.voice
             .render(env, a, root, self.panel == Panel::Settings)?;
         let login = s.job.as_ref().is_some_and(|j| j.command == Login);
@@ -1013,6 +1014,24 @@ impl Ui {
         match c {
             Files => {
                 dawn::hide_keyboard(env, a)?;
+                match chat_file::bind_result(env, a) {
+                    Ok(true) => {
+                        match chat_file::pick(env, a) {
+                            Ok(ticket) => s.selection = Some(ticket),
+                            Err(_) => {
+                                let _ = env.exception_clear();
+                                s.status = "Не удалось открыть выбор файла.".into();
+                            }
+                        }
+                        return v.render(env, a, s);
+                    }
+                    Ok(false) => {} // Stock NativeActivity has no result binding.
+                    Err(_) => {
+                        let _ = env.exception_clear();
+                        s.status = "Не удалось подключить выбор файла.".into();
+                        return v.render(env, a, s);
+                    }
+                }
                 match chat_file::Waiting::launch(env, a) {
                     Ok(ticket) => s.waiting = Some(ticket),
                     Err(_) => {
@@ -1202,6 +1221,22 @@ impl Ui {
                 .poll(env, a, v.root.as_obj(), &mut s.status, &mut s.draft.text)?
             {
                 v.replace(env, s)?;
+                v.render(env, a, s)?;
+            }
+        }
+        if let Some(outcome) = s.selection.as_ref().and_then(|ticket| ticket.take()) {
+            s.selection = None;
+            match outcome {
+                chat_file::Outcome::Cancelled => {}
+                chat_file::Outcome::Selected(reader) => s.reader = Some(Rc::new(reader)),
+                chat_file::Outcome::Unreadable => {
+                    s.status = "Нет доступа к файлу. Выбери локальную копию в «Загрузках».".into();
+                    if s.draft.file.is_some() {
+                        s.status.push_str(" Остался прежний файл.");
+                    }
+                }
+            }
+            if let Some(v) = views {
                 v.render(env, a, s)?;
             }
         }
