@@ -401,6 +401,15 @@ impl Assistant {
         }));
         self.status = match cmd {
             Command::Login => "Подтверди вход в браузере и вернись сюда.",
+            Command::Send
+                if self
+                    .draft
+                    .file
+                    .as_ref()
+                    .is_some_and(|d| d.tables().next().is_some()) =>
+            {
+                "Проверяю данные в SQLite…"
+            }
             Command::Send => "",
             Command::Logout => "Завершаю сеанс…",
             _ => "Обновляю список моделей…",
@@ -896,7 +905,7 @@ impl Ui {
             "или включи «Использовать в контексте ИИ» у записи в базе."
         );
         let privacy=concat!("OpenAI получит вопрос, выбранные вложения и до четырёх последних пар реплик. ",
-            "Вложения разовые, их содержание может остаться в ответах.\n\n",
+            "Таблицы SQLite доступны до снятия вложения. Остальные вложения разовые. Содержание может остаться в ответах.\n\n",
             "В чате видны последние 20 пар реплик до закрытия процесса. Только кнопка «Применить выбранное» меняет задачи.");
         let info;
         let body = match panel {
@@ -942,7 +951,7 @@ impl Ui {
                         items.push((Item {key:String::new(),title:file.label.clone(),text:file.preview(),targets:vec![]},selected));
                     }
                     let note=if bundle.database {
-                        "Отметь данные для OpenAI. До 300 строк на таблицу. Проверь личные данные. Превью может быть короче выборки."
+                        "Агент сможет искать по всем строкам отмеченных таблиц. OpenAI получит их структуру и результаты запросов. База останется в чате до нажатия ×. Другие отмеченные файлы отправятся целиком один раз."
                     } else {
                         "OpenAI получит отмеченные файлы целиком, включая метаданные. До 5 МБ, из них до 1 МБ текста."
                     };
@@ -1335,7 +1344,11 @@ impl Ui {
                 s.active = true;
             }
             Ok(Outcome::Answer(answer)) => {
+                s.status.clear();
                 if let Some(q) = s.pending.take() {
+                    if s.draft.file.is_none() {
+                        s.draft.file = q.file.as_deref().and_then(|f| f.follow_up());
+                    }
                     s.proposal = match Proposal::parse(&answer, &q) {
                         Ok(p) => p,
                         Err(msg) => {

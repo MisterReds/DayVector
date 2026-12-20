@@ -1,18 +1,24 @@
-//! Bounded, in-memory ZIP inspection. No extraction on disk or nested archives.
+//! Bounded ZIP reads. SQLite streams to a private snapshot, never an archive path.
 use crate::document::{database_name, Document, LIMIT};
-use planner_local_store::sqlite_preview::{inspect, MAX_DB};
-use std::io::{Cursor, Read};
+use planner_local_store::sqlite_preview::{inspect_reader, MAX_DB};
+#[cfg(test)]
+use std::io::Cursor;
+use std::{
+    io::{Read, Seek},
+    path::Path,
+};
 use zip::{CompressionMethod, ZipArchive};
 
 const BAD: &str = "Не удалось прочитать ZIP. Проверь целостность архива.";
 const PASSWORD: &str = "ZIP защищён паролем. Выбери копию без пароля.";
 const MAX_ENTRIES: usize = 2048;
-const MAX_FILES: usize = 256;
-pub const ZIP_LIMIT: usize = 20 * 1024 * 1024;
+const MAX_FILES: usize = 512;
+pub const ZIP_LIMIT: usize = 256 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Archive {
     pub database: bool,
+    pub wal: bool,
     pub files: Vec<Document>,
     pub selected: Vec<bool>,
     pub total: usize,
@@ -31,6 +37,16 @@ impl Archive {
     pub fn choose(&mut self, flags: Vec<bool>) -> Result<(), &'static str> {
         if flags.len() != self.files.len() || !flags.contains(&true) {
             return Err("Отметь хотя бы один пункт.");
+        }
+        if self
+            .files
+            .iter()
+            .zip(&flags)
+            .filter(|(file, yes)| **yes && file.source.is_some())
+            .count()
+            > 64
+        {
+            return Err("Отметь до 64 таблиц за один раз.");
         }
         let mut budget = Budget::default();
         for (f, &yes) in self.files.iter().zip(&flags) {
@@ -70,8 +86,12 @@ impl Budget {
         Ok(())
     }
 }
-pub fn database(bytes: Vec<u8>) -> Result<Archive, String> {
-    let db = inspect(bytes)?;
+#[cfg(test)]
+fn database(bytes: Vec<u8>) -> Result<Archive, String> {
+    open_db(bytes.as_slice(), bytes.len(), &std::env::temp_dir())
+}
+pub fn open_db(reader: impl Read, size: usize, cache: &Path) -> Result<Archive, String> {
+    let db = inspect_reader(reader, size, cache)?;
     if db.tables.is_empty() {
         return Err("В SQLite нет доступных обычных таблиц с текстом или числами.".into());
     }
@@ -85,17 +105,22 @@ pub fn database(bytes: Vec<u8>) -> Result<Archive, String> {
     let total = db.tables.len();
     Ok(Archive {
         database: true,
+        wal: db.wal,
         files: db.tables.into_iter().map(Document::table).collect(),
         selected: vec![false; total],
         total,
         skipped,
     })
 }
-pub fn collect(bytes: &[u8]) -> Result<Archive, String> {
-    if bytes.len() > ZIP_LIMIT {
-        return Err("Выбери ZIP до 20 МБ.".into());
+#[cfg(test)]
+fn collect(bytes: &[u8]) -> Result<Archive, String> {
+    open_zip(Cursor::new(bytes), bytes.len(), &std::env::temp_dir())
+}
+pub fn open_zip(reader: impl Read + Seek, size: usize, cache: &Path) -> Result<Archive, String> {
+    if size > ZIP_LIMIT {
+        return Err("Выбери ZIP до 256 МБ.".into());
     }
-    let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|_| BAD)?;
+    let mut zip = ZipArchive::new(reader).map_err(|_| BAD)?;
     if zip.len() > MAX_ENTRIES {
         return Err("В ZIP больше 2048 записей. Раздели архив.".into());
     }
@@ -111,7 +136,9 @@ pub fn collect(bytes: &[u8]) -> Result<Archive, String> {
     let mut budget = Budget::default();
     let mut total = 0;
     let mut remaining = 40 * 1024 * 1024;
+    let mut db_remaining = MAX_DB;
     let mut has_db = false;
+    let mut wal = false;
     let mut attempts = 0;
     let mut oversized_db = false;
     let mut reasons = Vec::new();
@@ -152,33 +179,27 @@ pub fn collect(bytes: &[u8]) -> Result<Archive, String> {
         let size = raw.size();
         drop(raw);
         let db_name = database_name(&name);
-        let limit = if db_name { MAX_DB } else { LIMIT };
-        if files.len() >= MAX_FILES || size > remaining.min(limit) as u64 {
-            if db_name {
-                oversized_db = true;
-            }
+        if files.len() >= MAX_FILES || size > MAX_DB as u64 {
+            oversized_db |= db_name;
             large += 1;
             continue;
         }
-        let mut bytes = Vec::new();
-        zip.by_index(i)
-            .map_err(|_| BAD)?
-            .take(size + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| BAD)?;
-        if bytes.len() as u64 != size {
-            return Err(BAD.into());
-        }
-        remaining -= bytes.len();
-        if db_name || bytes.starts_with(b"SQLite format 3\0") {
+        let mut entry = zip.by_index(i).map_err(|_| BAD)?;
+        let mut header = [0; 16];
+        let head = &mut header[..(size as usize).min(16)];
+        entry.read_exact(head).map_err(|_| BAD)?;
+        let mut reader = (&*head).chain(entry);
+        if db_name || head.starts_with(b"SQLite format 3\0") {
             attempts += 1;
-            if attempts > 2 {
+            if attempts > 2 || size > db_remaining as u64 {
                 large += 1;
                 continue;
             }
-            match database(bytes) {
+            db_remaining -= size as usize;
+            match open_db(&mut reader, size as usize, cache) {
                 Ok(db) => {
                     has_db = true;
+                    wal |= db.wal;
                     if !db.skipped.is_empty() {
                         reasons.push(db.skipped);
                     }
@@ -200,6 +221,19 @@ pub fn collect(bytes: &[u8]) -> Result<Archive, String> {
             }
             continue;
         }
+        if size > remaining.min(LIMIT) as u64 {
+            large += 1;
+            continue;
+        }
+        let mut bytes = Vec::new();
+        reader
+            .take(size + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| BAD)?;
+        if bytes.len() as u64 != size {
+            return Err(BAD.into());
+        }
+        remaining -= bytes.len();
         match Document::single(&name, "", bytes) {
             Ok(file) if file.is_text() && file.len() > 1024 * 1024 => large += 1,
             Ok(file) => {
@@ -233,7 +267,7 @@ pub fn collect(bytes: &[u8]) -> Result<Archive, String> {
         ));
     }
     if oversized_db {
-        reasons.push("SQLite превышает лимит архива. Выбери базу отдельно до 32 МБ".into());
+        reasons.push("SQLite превышает лимит архива. Выбери базу отдельно до 512 МБ".into());
     }
     if large > 0 {
         reasons.push(format!("превышен лимит у {large}"));
@@ -257,6 +291,7 @@ pub fn collect(bytes: &[u8]) -> Result<Archive, String> {
     }
     Ok(Archive {
         database: has_db,
+        wal,
         files,
         selected,
         total,
@@ -375,10 +410,11 @@ mod tests {
             flags[0] = true;
             a.choose(flags).unwrap();
             d.append(&mut parts);
-            assert_eq!(parts.len(), 1);
-            assert_eq!(parts[0]["type"], "input_text");
-            let text = parts[0]["text"].as_str().unwrap();
-            assert!(text.contains("Встреча") && text.contains("\"partial\":true"));
+            assert!(parts.is_empty(), "raw preview is local");
+            let table = d.tables().next().unwrap();
+            let query = serde_json::from_value(serde_json::json!({"op":"rows","table":1})).unwrap();
+            let text = table.read(&query).unwrap().to_string();
+            assert!(text.contains("Встреча") && text.contains("\"excluded_fields\":true"));
             for sensitive in [
                 "SECRET",
                 "PRIVATE",
@@ -400,7 +436,11 @@ mod tests {
         data[18..20].fill(2);
         let db = database(data).unwrap();
         assert!(db.skipped.contains("WAL"));
-        assert!(db.files[0].label.contains("300") && db.files[0].label.contains("часть"));
+        let query = serde_json::from_value(serde_json::json!({"op":"count","table":1})).unwrap();
+        assert_eq!(
+            db.files[0].source.as_ref().unwrap().read(&query).unwrap()["rows"][0][0],
+            305
+        );
         assert!(!db.files[0].preview().contains("[301]"));
     }
     #[test]

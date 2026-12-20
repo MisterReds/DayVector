@@ -404,17 +404,32 @@ impl Profile {
         history: &[(String, String)],
         message: &str,
         files: &[&crate::document::Document],
-        progress: impl FnMut(&str),
+        mut progress: impl FnMut(&str),
     ) -> R<String> {
         let body = payload(model, history, message, files);
-        let response = send(
-            http.post(format!("{RESOURCE}/responses"))
-                .bearer_auth(&self.session.as_ref().ok_or(LOGIN)?.access)
-                .header("Content-Type", "application/json")
-                .header("Accept", "text/event-stream")
-                .body(body.to_string()),
-        )?;
-        read_stream(response, progress)
+        let tables: Vec<_> = files.iter().flat_map(|f| f.tables()).collect();
+        let wal = files
+            .iter()
+            .any(|f| f.archive.as_ref().is_some_and(|a| a.wal));
+        let mut request = |body: &Value, visible: bool| {
+            let response = send(
+                http.post(format!("{RESOURCE}/responses"))
+                    .bearer_auth(&self.session.as_ref().ok_or(LOGIN)?.access)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    .body(body.to_string()),
+            )?;
+            read_stream(response, |s| {
+                if visible {
+                    progress(s)
+                }
+            })
+        };
+        if tables.is_empty() {
+            request(&body, true)
+        } else {
+            crate::database_agent::analyze(body, &tables, wal, request)
+        }
     }
 }
 fn catalog(v: &Value) -> R<Vec<(String, String)>> {

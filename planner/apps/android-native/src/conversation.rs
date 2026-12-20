@@ -1,4 +1,4 @@
-//! Compose the request separately from the transcript. Attachments are one-shot.
+//! Compose the request separately from the transcript. SQLite selections can be used for follow-up questions.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Item {
     pub key: String,

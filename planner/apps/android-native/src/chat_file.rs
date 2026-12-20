@@ -8,7 +8,6 @@ use jni::{
 use planner_local_store::sqlite_preview::MAX_DB;
 use std::{
     cell::RefCell,
-    io::Read,
     rc::{Rc, Weak},
     sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
@@ -19,7 +18,7 @@ impl Reader {
     pub fn poll(&self) -> Option<ReadResult> {
         match self.0.try_recv() {
             Ok(r) => Some(r),
-            Err(TryRecvError::Empty) if self.1.elapsed() < Duration::from_secs(15) => None,
+            Err(TryRecvError::Empty) if self.1.elapsed() < Duration::from_secs(90) => None,
             _ => Some(Err(
                 "Файл не открылся. Выбери локальную копию из «Загрузок».".into(),
             )),
@@ -248,6 +247,14 @@ pub fn picked(env: &mut JNIEnv, a: &JObject, intent: &JObject) -> Result<Reader>
 }
 
 fn read_uri(env: &mut JNIEnv, a: &JObject, uri: &JObject) -> Result<Reader> {
+    let dir = env
+        .call_method(a, "getCacheDir", "()Ljava/io/File;", &[])?
+        .l()?;
+    let path = JString::from(
+        env.call_method(&dir, "getAbsolutePath", "()Ljava/lang/String;", &[])?
+            .l()?,
+    );
+    let cache = std::path::PathBuf::from(String::from(env.get_string(&path)?));
     let uri = env.new_global_ref(uri)?;
     let r = portable_file::resolver(env, a)?;
     let r = env.new_global_ref(r)?;
@@ -285,11 +292,15 @@ fn read_uri(env: &mut JNIEnv, a: &JObject, uri: &JObject) -> Result<Reader> {
                 let file = portable_file::owned_file(&mut env, &desc)?;
                 let meta = file.metadata()?;
                 if !meta.is_file() || meta.len() > MAX_DB as u64 {
-                    return Ok(Err("Выбери локальный файл до 32 МБ.".into()));
+                    return Ok(Err("Выбери локальный файл до 512 МБ.".into()));
                 }
-                let mut bytes = Vec::new();
-                file.take((MAX_DB + 1) as u64).read_to_end(&mut bytes)?;
-                Ok(Document::new(&label, &mime, bytes))
+                Ok(Document::open(
+                    &label,
+                    &mime,
+                    file,
+                    meta.len() as usize,
+                    &cache,
+                ))
             })();
             let _ = tx.send(read.unwrap_or(Err("Не удалось прочитать выбранный файл.".into())));
         })?;
