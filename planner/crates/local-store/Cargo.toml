@@ -9,7 +9,7 @@ planner-domain = { path = "../domain" }
 planner-mod-contract = { path = "../mod-contract" }
 semver = "=1.0.28"
 serde_json = "=1.0.157"
-rusqlite = { version = "=0.37.0", features = ["bundled"] }
+rusqlite = { version = "=0.37.0", features = ["bundled", "serialize", "hooks", "limits"] }
 uuid = { version = "=1.18.1", features = ["v4"] }
 dayvector-sync-client = { path = "../../apps/sync-client" }
 chrono = { version = "0.4", default-features = false, features = ["std"] }

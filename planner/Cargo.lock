@@ -1310,6 +1310,7 @@ dependencies = [
  "planner-mod-contract",
  "reqwest",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "url",

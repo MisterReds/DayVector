@@ -31,5 +31,7 @@ url = "=2.5.9"
 zeroize = "=1.9.2"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+planner-local-store = { path = "../../crates/local-store" }
 libc = "0.2"
 planner-domain = { path = "../../crates/domain" }
+rusqlite = { version = "=0.37.0", features = ["bundled","serialize"] }

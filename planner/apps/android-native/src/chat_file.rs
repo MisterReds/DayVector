@@ -1,10 +1,11 @@
 //! Separate share target, never confused with backup restoration.
 use super::{portable_file, Result};
-use crate::document::{Document, LIMIT};
+use crate::document::Document;
 use jni::{
     objects::{JObject, JString, JValue},
     JNIEnv,
 };
+use planner_local_store::sqlite_preview::MAX_DB;
 use std::{
     cell::RefCell,
     io::Read,
@@ -12,7 +13,7 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
-type ReadResult = std::result::Result<Document, &'static str>;
+type ReadResult = std::result::Result<Document, String>;
 pub struct Reader(Receiver<ReadResult>, Instant);
 impl Reader {
     pub fn poll(&self) -> Option<ReadResult> {
@@ -20,7 +21,7 @@ impl Reader {
             Ok(r) => Some(r),
             Err(TryRecvError::Empty) if self.1.elapsed() < Duration::from_secs(15) => None,
             _ => Some(Err(
-                "Файл не открылся. Выбери локальную копию из «Загрузок».",
+                "Файл не открылся. Выбери локальную копию из «Загрузок».".into(),
             )),
         }
     }
@@ -218,38 +219,7 @@ pub fn pick(env: &mut JNIEnv, a: &JObject) -> Result<Rc<Selection>> {
         "(Ljava/lang/String;)Landroid/content/Intent;",
         &[JValue::Object(&ty)],
     )?;
-    let types = [
-        "text/plain",
-        "text/markdown",
-        "text/csv",
-        "text/calendar",
-        "text/tab-separated-values",
-        "application/json",
-        "application/pdf",
-        "application/zip",
-        "application/x-zip-compressed",
-        "application/x-zip",
-        "application/octet-stream",
-        "image/png",
-        "image/jpeg",
-        "image/webp",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    ];
-    let accepted = env.new_object_array(types.len() as i32, "java/lang/String", JObject::null())?;
-    for (index, mime) in types.iter().enumerate() {
-        let value = env.new_string(mime)?;
-        env.set_object_array_element(&accepted, index as i32, &value)?;
-        env.delete_local_ref(value)?;
-    }
-    let key = env.new_string("android.intent.extra.MIME_TYPES")?;
-    env.call_method(
-        &intent,
-        "putExtra",
-        "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;",
-        &[JValue::Object(&key), JValue::Object(&accepted)],
-    )?;
+    // SQLite and ZIP are often exposed as application/octet-stream. Verify bytes after selection.
     let ticket = Rc::new(Selection {
         activity: env.new_global_ref(a)?,
         outcome: RefCell::new(None),
@@ -314,14 +284,14 @@ fn read_uri(env: &mut JNIEnv, a: &JObject, uri: &JObject) -> Result<Reader> {
                     .l()?;
                 let file = portable_file::owned_file(&mut env, &desc)?;
                 let meta = file.metadata()?;
-                if !meta.is_file() || meta.len() > LIMIT as u64 {
-                    return Ok(Err("Выбери локальный файл до 5 МБ."));
+                if !meta.is_file() || meta.len() > MAX_DB as u64 {
+                    return Ok(Err("Выбери локальный файл до 32 МБ.".into()));
                 }
                 let mut bytes = Vec::new();
-                file.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
+                file.take((MAX_DB + 1) as u64).read_to_end(&mut bytes)?;
                 Ok(Document::new(&label, &mime, bytes))
             })();
-            let _ = tx.send(read.unwrap_or(Err("Не удалось прочитать выбранный файл.")));
+            let _ = tx.send(read.unwrap_or(Err("Не удалось прочитать выбранный файл.".into())));
         })?;
     Ok(Reader(rx, Instant::now()))
 }

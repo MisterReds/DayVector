@@ -451,11 +451,11 @@ fn payload(
     } else {
         let mut parts = vec![json!({"type":"input_text","text":message})];
         for (index, file) in files.iter().enumerate() {
-            let mut part = file.content();
+            let start = parts.len();
+            file.append(&mut parts);
             if index == 0 && files.len() > 1 {
-                part["filename"] = json!("dictation.txt");
+                parts[start]["filename"] = json!("dictation.txt");
             }
-            parts.push(part);
         }
         Value::Array(parts)
     };

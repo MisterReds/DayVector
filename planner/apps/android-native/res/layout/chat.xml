@@ -56,6 +56,7 @@
     <LinearLayout android:id="@+id/chat_composer" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="12dp" android:layout_marginVertical="9dp" android:padding="5dp" android:background="@drawable/chat_composer">
         <LinearLayout android:id="@+id/chat_file_bar" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/chat_pill" android:gravity="center_vertical">
             <TextView android:id="@+id/chat_filename" style="@style/ChatLabel" android:layout_width="0dp" android:layout_weight="1" android:maxLines="2" android:ellipsize="middle" android:paddingHorizontal="12dp" android:textColor="#065B54"/>
+            <ToggleButton android:id="@+id/chat_contents" style="@style/ChatOption" android:layout_width="wrap_content" android:layout_marginBottom="0dp" android:paddingHorizontal="8dp" android:textOn="Состав" android:textOff="Состав"/>
             <ToggleButton android:id="@+id/chat_unfile" style="@style/ChatIcon" android:drawableStart="@drawable/chat_close" android:contentDescription="Убрать файл"/>
         </LinearLayout>
         <LinearLayout android:id="@+id/chat_attached" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/chat_pill">

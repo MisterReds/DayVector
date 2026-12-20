@@ -32,10 +32,22 @@ impl Draft {
         if self.text.len() <= 48000 {
             return Ok(None);
         }
-        crate::document::Document::new("Диктовка.txt", "text/plain", self.text.as_bytes().to_vec())
-            .map(Some)
+        crate::document::Document::single(
+            "Диктовка.txt",
+            "text/plain",
+            self.text.as_bytes().to_vec(),
+        )
+        .map(Some)
     }
     pub fn message(&self, current: &[Item]) -> Result<String, &'static str> {
+        if self
+            .file
+            .as_ref()
+            .and_then(|d| d.archive.as_ref())
+            .is_some_and(|a| !a.selected.contains(&true))
+        {
+            return Err("Открой «Состав» и отметь данные для отправки.");
+        }
         if self.text.trim().is_empty() {
             return Err("Напиши вопрос перед отправкой.");
         }

@@ -32,6 +32,7 @@ pub(super) enum Command {
     Whisper,
     External,
     Files,
+    Contents,
     Unfile,
     Reject,
     Login,
@@ -61,6 +62,7 @@ enum Panel {
     ConfirmClear,
     ConfirmLogout,
     Attach,
+    Archive,
 }
 struct Choice {
     item: Item,
@@ -93,7 +95,11 @@ impl Choice {
             if self.expanded {
                 "Свернуть"
             } else {
-                "Показать полностью"
+                if self.item.text.ends_with("[превью сокращено]") {
+                    "Развернуть превью"
+                } else {
+                    "Показать полностью"
+                }
             },
         )
     }
@@ -550,13 +556,14 @@ impl Views {
             "Проверить план · {}",
             s.proposal.as_ref().map_or(0, |p| p.changes.len())
         );
+        let archive = s.draft.file.as_ref().and_then(|d| d.archive.as_ref());
         let action = match self.panel {
             Panel::Review => "Применить выбранное",
             Panel::Models if s.booting.is_none() => "Обновить список моделей",
             Panel::Feed if s.proposal.is_some() && !busy => review_title.as_str(),
             Panel::ConfirmClear => "Начать новый чат",
             Panel::ConfirmLogout => "Выйти из ChatGPT",
-            Panel::Attach => "Готово",
+            Panel::Attach | Panel::Archive => "Готово",
             Panel::Feed if login => "Отменить вход",
             Panel::Feed if !busy && s.active && !ready => "Повторить загрузку моделей",
             _ => "",
@@ -564,6 +571,7 @@ impl Views {
         for (id, yes) in [
             ("chat_feed", feed),
             ("chat_reject", self.panel == Panel::Review),
+            ("chat_contents", archive.is_some()),
             ("chat_file_bar", s.draft.file.is_some()),
             ("chat_panel", !feed),
             ("chat_welcome", empty),
@@ -623,7 +631,14 @@ impl Views {
             button_text(env, &v, &value)?;
         }
         for (id, enabled) in [
-            ("chat_send", ready && !busy && s.reader.is_none()),
+            (
+                "chat_send",
+                ready
+                    && !busy
+                    && s.reader.is_none()
+                    && archive.is_none_or(|a| a.selected.contains(&true)),
+            ),
+            ("chat_contents", !busy && s.reader.is_none()),
             ("chat_add", !busy && s.reader.is_none()),
             ("chat_preview", !busy),
             ("chat_mic", !busy && s.reader.is_none()),
@@ -661,7 +676,7 @@ impl Views {
                 root,
                 "chat_filename",
                 &match &doc.archive {
-                    Some(summary) => format!("{summary}\n{}", doc.label),
+                    Some(arc) => format!("{}\n{}", arc.summary(), doc.label),
                     None => format!("В OpenAI · {}", doc.label),
                 },
             )?;
@@ -687,7 +702,7 @@ impl Views {
             root,
             "chat_intro",
             if s.active && s.draft.file.as_ref().is_some_and(|d| d.archive.is_some()) {
-                "Отправятся только тексты из ZIP. Проверь содержимое перед отправкой."
+                "Открой «Состав», чтобы выбрать данные для OpenAI."
             } else if s.active && with_file {
                 "При отправке OpenAI получит весь файл, включая метаданные."
             } else if s.active {
@@ -816,6 +831,7 @@ impl Ui {
             ("voice_cancel", VoiceCancel),
             ("voice_done", VoiceDone),
             ("chat_forget_voice", ForgetVoice),
+            ("chat_contents", Contents),
             ("chat_unfile", Unfile),
             ("chat_reject", Reject),
             ("chat_login", Login),
@@ -882,6 +898,7 @@ impl Ui {
         let privacy=concat!("OpenAI получит вопрос, выбранные вложения и до четырёх последних пар реплик. ",
             "Вложения разовые, их содержание может остаться в ответах.\n\n",
             "В чате видны последние 20 пар реплик до закрытия процесса. Только кнопка «Применить выбранное» меняет задачи.");
+        let info;
         let body = match panel {
             Panel::Review=>{
                 if let Some(plan)=&s.proposal{
@@ -917,17 +934,34 @@ impl Ui {
             Panel::Settings => ("Настройки чата",privacy),
             Panel::ConfirmClear=>("Начать новый чат?","Переписка, черновик и вложения исчезнут из чата. Твои задачи и записи останутся в планировщике."),
             Panel::ConfirmLogout=>("Выйти из ChatGPT?","Переписка и черновик очистятся. Для следующего разговора понадобится вход через браузер."),
-            Panel::Attach=>{
-                let items=match attachments(store,s.day){
-                    Ok(items)=>items,
-                    Err(_)=>{s.status="Не удалось прочитать записи.".into();return v.render(env,a,s);}
+            Panel::Archive|Panel::Attach=>{
+                let mut items = Vec::new();
+                let heading = if panel == Panel::Archive {
+                    let Some(bundle)=s.draft.file.as_ref().and_then(|d| d.archive.as_ref()) else {return Ok(());};
+                    for (file,&selected) in bundle.files.iter().zip(&bundle.selected) {
+                        items.push((Item {key:String::new(),title:file.label.clone(),text:file.preview(),targets:vec![]},selected));
+                    }
+                    let note=if bundle.database {
+                        "Отметь данные для OpenAI. До 300 строк на таблицу. Проверь личные данные. Превью может быть короче выборки."
+                    } else {
+                        "OpenAI получит отмеченные файлы целиком, включая метаданные. До 5 МБ, из них до 1 МБ текста."
+                    };
+                    info=format!("{note} {}",bundle.skipped);
+                    if bundle.database {"Таблицы и файлы"} else {"Состав ZIP"}
+                } else {
+                    match attachments(store,s.day){
+                        Ok(list)=>for item in list {let checked=s.draft.items.contains(&item);items.push((item,checked));},
+                        Err(_)=>{s.status="Не удалось прочитать записи.".into();return v.render(env,a,s);}
+                    }
+                    info=if items.is_empty(){empty_hint.into()}else{"Выбери план, задачи или записи «Для ИИ».".into()};
+                    "К сообщению"
                 };
-                for item in items {
+                for (item,selected) in items {
                     env.with_local_frame(32,|env|->Result<()>{
                         let row=inflate(env,a,"chat_choice")?;
                         let check=named_ref(env,a,&row,"chat_check")?;
                         let toggle=named_ref(env,a,&row,"chat_expand")?;
-                        set_bool(env,check.as_obj(),"setChecked",s.draft.items.contains(&item))?;
+                        set_bool(env,check.as_obj(),"setChecked",selected)?;
                         let choice=Choice{item,check,toggle,expanded:false};
                         choice.display(env)?;
                         if env.call_method(choice.toggle.as_obj(),"getVisibility","()I",&[])?.i()?==0 {
@@ -938,7 +972,7 @@ impl Ui {
                         Ok(())
                     })?;
                 }
-                ("К сообщению", if v.options.is_empty(){empty_hint}else{"Выбери план, задачи или записи «Для ИИ»."})
+                (heading, info.as_str())
             }
         };
         dawn::field(env, a, root, "chat_heading", body.0)?;
@@ -1019,6 +1053,7 @@ impl Ui {
                     }
                 }
             }
+            Contents => return self.panel(env, a, store, Panel::Archive),
             Unfile => {
                 s.draft.file = None;
             }
@@ -1093,6 +1128,24 @@ impl Ui {
                         s.draft = Draft::default();
                         v.replace(env, s)?;
                         v.messages(env, a, s)?;
+                    }
+                    Panel::Archive => {
+                        let flags = v
+                            .options
+                            .iter()
+                            .map(|c| checked(env, &c.check))
+                            .collect::<Result<Vec<_>>>()?;
+                        if let Some(bundle) = s
+                            .draft
+                            .file
+                            .as_mut()
+                            .and_then(|d| Arc::make_mut(d).archive.as_mut())
+                        {
+                            if let Err(msg) = bundle.choose(flags) {
+                                s.status = msg.into();
+                                return v.render(env, a, s);
+                            }
+                        }
                     }
                     Panel::Attach => {
                         let mut selection = Vec::new();
@@ -1223,7 +1276,16 @@ impl Ui {
             match result {
                 Ok(file) => {
                     s.status.clear();
+                    let show = file.archive.as_ref().is_some_and(|b| {
+                        b.database
+                            || !b.selected.contains(&true)
+                            || !b.skipped.is_empty()
+                            || b.selected.contains(&false)
+                    });
                     s.draft.file = Some(Arc::new(file));
+                    if show && s.active && views.as_ref().is_some_and(|v| v.panel == Panel::Feed) {
+                        return self.panel(env, a, store, Panel::Archive);
+                    }
                 }
                 Err(msg) => {
                     s.status = if s.draft.file.is_some() {

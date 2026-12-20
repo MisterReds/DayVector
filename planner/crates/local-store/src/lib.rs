@@ -1,3 +1,4 @@
+pub mod sqlite_preview;
 mod assistant;
 mod knowledge;
 pub use knowledge::{Entry,EntryText,EntryFilter};
