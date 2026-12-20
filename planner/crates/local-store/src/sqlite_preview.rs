@@ -12,6 +12,9 @@ use std::{
 #[path = "sqlite_query.rs"]
 mod query;
 pub use query::Query;
+#[path = "sqlite_scan.rs"]
+mod scan;
+pub use scan::export_json;
 
 pub const MAX_DB: usize = 512 * 1024 * 1024;
 const MAX_TABLES: usize = 512;

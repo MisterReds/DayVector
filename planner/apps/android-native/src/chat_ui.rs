@@ -2,7 +2,9 @@
 mod plan_ui;
 #[path = "voice_ui.rs"]
 mod voice_ui;
-use super::super::chat_file;
+use super::super::{chat_file, portable_file};
+use crate::full_analysis::{self, Size};
+const FULL_DEFAULT:&str="Проанализируй все доступные таблицы. Опиши содержание, связи и иерархию, историю изменений, удалённые и завершённые записи, пропуски и важные выводы.";
 use super::{super::sync_credentials::Sealed, *};
 use crate::chat::{self, Pending, Profile};
 use crate::conversation::{context, Draft, Item, Turn};
@@ -33,6 +35,9 @@ pub(super) enum Command {
     External,
     Files,
     Contents,
+    Estimate,
+    Analyze,
+    ExportSql,
     Unfile,
     Reject,
     Login,
@@ -59,6 +64,8 @@ enum Panel {
     Review,
     Models,
     Settings,
+    ConfirmAnalysis,
+    ConfirmExport,
     ConfirmClear,
     ConfirmLogout,
     Attach,
@@ -118,6 +125,8 @@ pub(super) struct Views {
     answer: Option<GlobalRef>,
 }
 enum Outcome {
+    Estimate(Size),
+    Saved(String),
     Models(String, Vec<(String, String)>),
     Answer(String),
     Logout(bool),
@@ -145,6 +154,7 @@ pub(super) struct Assistant {
     history: Vec<Turn>,
     draft: Draft,
     pending: Option<Draft>,
+    size: Option<Size>,
     partial: String,
     status: String,
     catalog: ModelList,
@@ -337,6 +347,16 @@ impl Assistant {
         let model = self.catalog.current().map(|m| m.0.clone());
         let history = context(&self.history);
         let file = self.draft.file.clone();
+        let size = self.size;
+        let resolver = if cmd == Command::ExportSql {
+            if !portable_file::export_supported(env).unwrap_or(false) {
+                return Err("Сохранение JSON доступно с Android 10.");
+            }
+            let obj = portable_file::resolver(env, a).map_err(|_| STORAGE)?;
+            Some(env.new_global_ref(obj).map_err(|_| STORAGE)?)
+        } else {
+            None
+        };
         let long = if cmd == Command::Send {
             self.draft.long_file()?
         } else {
@@ -348,6 +368,39 @@ impl Assistant {
             .name("dayvector-chat".into())
             .spawn(move || {
                 let result = (|| -> R<Outcome> {
+                    if matches!(cmd, Command::Estimate | Command::ExportSql) {
+                        let doc = file.as_deref().ok_or("Выбери базу.")?;
+                        let tables = doc.tables().collect::<Vec<_>>();
+                        if cmd == Command::Estimate {
+                            return full_analysis::estimate(&tables, &stop).map(Outcome::Estimate);
+                        }
+                        let resolver = resolver.as_ref().ok_or(STORAGE)?;
+                        let mut env = vm.attach_current_thread().map_err(|_| STORAGE)?;
+                        let name = format!(
+                            "tables-{}.json",
+                            &uuid::Uuid::new_v4().simple().to_string()[..12]
+                        );
+                        let wal = doc.archive.as_ref().is_some_and(|a| a.wal);
+                        let mut n = 0;
+                        let mut failure = "Файл не сохранён. Проверь свободное место.";
+                        portable_file::save_json(&mut env, resolver.as_obj(), &name, |file| {
+                            n = planner_local_store::sqlite_preview::export_json(
+                                std::io::BufWriter::new(file),
+                                &tables,
+                                wal,
+                                &stop,
+                            )
+                            .map_err(|e| {
+                                failure = e;
+                                e
+                            })?;
+                            Ok(())
+                        })
+                        .map_err(|_| failure)?;
+                        return Ok(Outcome::Saved(format!(
+                            "Сохранено строк {n} · Загрузки/DayVector/{name}"
+                        )));
+                    }
                     let _guard = ACCESS.lock().map_err(|_| STORAGE)?;
                     let mut env = vm.attach_current_thread().map_err(|_| STORAGE)?;
                     let (pending, mut profile) = match pending {
@@ -372,6 +425,21 @@ impl Assistant {
                         save(&mut env, &path, &profile)?;
                     } else if profile.refresh(&http)? {
                         save(&mut env, &path, &profile)?;
+                    }
+                    if cmd == Command::Analyze {
+                        return profile
+                            .analyze_all(
+                                &http,
+                                &model.ok_or("Выбери модель.")?,
+                                &question,
+                                file.as_deref().ok_or("Выбери базу.")?,
+                                size.ok_or("Повтори проверку базы.")?,
+                                &stop,
+                                |msg| {
+                                    let _ = progress.send(msg);
+                                },
+                            )
+                            .map(Outcome::Answer);
                     }
                     if cmd == Command::Send {
                         return Ok(Outcome::Answer(profile.ask(
@@ -410,6 +478,9 @@ impl Assistant {
             {
                 "Проверяю данные в SQLite…"
             }
+            Command::Estimate => "Проверяю число строк и объём…",
+            Command::Analyze => "Начинаю анализ SQLite…",
+            Command::ExportSql => "Сохраняю таблицы…",
             Command::Send => "",
             Command::Logout => "Завершаю сеанс…",
             _ => "Обновляю список моделей…",
@@ -567,6 +638,15 @@ impl Views {
         );
         let archive = s.draft.file.as_ref().and_then(|d| d.archive.as_ref());
         let action = match self.panel {
+            Panel::ConfirmAnalysis => "Отправить все части",
+            Panel::ConfirmExport => "Сохранить в Загрузки",
+            Panel::Feed
+                if s.job
+                    .as_ref()
+                    .is_some_and(|j| matches!(j.command, Estimate | Analyze | ExportSql)) =>
+            {
+                "Остановить"
+            }
             Panel::Review => "Применить выбранное",
             Panel::Models if s.booting.is_none() => "Обновить список моделей",
             Panel::Feed if s.proposal.is_some() && !busy => review_title.as_str(),
@@ -580,6 +660,15 @@ impl Views {
         for (id, yes) in [
             ("chat_feed", feed),
             ("chat_reject", self.panel == Panel::Review),
+            (
+                "chat_db_tools",
+                !busy
+                    && s.reader.is_none()
+                    && s.draft
+                        .file
+                        .as_ref()
+                        .is_some_and(|d| d.tables().next().is_some()),
+            ),
             ("chat_contents", archive.is_some()),
             ("chat_file_bar", s.draft.file.is_some()),
             ("chat_panel", !feed),
@@ -647,6 +736,7 @@ impl Views {
                     && s.reader.is_none()
                     && archive.is_none_or(|a| a.selected.contains(&true)),
             ),
+            ("chat_analyze", ready && !busy),
             ("chat_contents", !busy && s.reader.is_none()),
             ("chat_add", !busy && s.reader.is_none()),
             ("chat_preview", !busy),
@@ -710,7 +800,9 @@ impl Views {
             a,
             root,
             "chat_intro",
-            if s.active && s.draft.file.as_ref().is_some_and(|d| d.archive.is_some()) {
+            if s.active && archive.is_some_and(|a| a.database) {
+                "Задай вопрос. Агент сам найдёт нужные таблицы и строки."
+            } else if s.active && archive.is_some() {
                 "Открой «Состав», чтобы выбрать данные для OpenAI."
             } else if s.active && with_file {
                 "При отправке OpenAI получит весь файл, включая метаданные."
@@ -840,6 +932,8 @@ impl Ui {
             ("voice_cancel", VoiceCancel),
             ("voice_done", VoiceDone),
             ("chat_forget_voice", ForgetVoice),
+            ("chat_analyze", Estimate),
+            ("chat_export", ExportSql),
             ("chat_contents", Contents),
             ("chat_unfile", Unfile),
             ("chat_reject", Reject),
@@ -907,8 +1001,20 @@ impl Ui {
         let privacy=concat!("OpenAI получит вопрос, выбранные вложения и до четырёх последних пар реплик. ",
             "Таблицы SQLite доступны до снятия вложения. Остальные вложения разовые. Содержание может остаться в ответах.\n\n",
             "В чате видны последние 20 пар реплик до закрытия процесса. Только кнопка «Применить выбранное» меняет задачи.");
-        let info;
+        let mut info;
         let body = match panel {
+            Panel::ConfirmExport=>{
+                let count=s.draft.file.as_ref().map_or(0,|d|d.tables().count());
+                info=format!("Доступно таблиц {count}. Все строки и обычные столбцы, включая двоичные данные и скрытые от ИИ поля, будут сохранены без шифрования в Загрузки/DayVector. Файл может содержать пароли, токены и личные данные. Не передавай его посторонним. В OpenAI ничего не отправляется.");
+                if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
+                ("Сохранить JSON?",info.as_str())
+            }
+            Panel::ConfirmAnalysis=>{
+                let size=s.size.unwrap_or_default();
+                info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nПотребуется минимум {} запросов к модели. Это расходует лимит подписки. Держи чат открытым. Получишь сводку. Для каждой строки в файле выбери «Сохранить JSON».",size.rows,size.parts,size.bytes.div_ceil(1024),size.parts+1);
+                if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
+                ("Разобрать все строки?",info.as_str())
+            }
             Panel::Review=>{
                 if let Some(plan)=&s.proposal{
                     for line in &plan.labels{
@@ -948,15 +1054,23 @@ impl Ui {
                 let heading = if panel == Panel::Archive {
                     let Some(bundle)=s.draft.file.as_ref().and_then(|d| d.archive.as_ref()) else {return Ok(());};
                     for (file,&selected) in bundle.files.iter().zip(&bundle.selected) {
+                        if file.source.is_some(){continue;}
                         items.push((Item {key:String::new(),title:file.label.clone(),text:file.preview(),targets:vec![]},selected));
                     }
                     let note=if bundle.database {
-                        "Агент сможет искать по всем строкам отмеченных таблиц. OpenAI получит их структуру и результаты запросов. База останется в чате до нажатия ×. Другие отмеченные файлы отправятся целиком один раз."
+                        "Агент сам выбирает нужные строки. При отправке вопроса OpenAI получит структуру доступных таблиц и результаты запросов. Крестик отключает базу. Дополнительные файлы отправляются целиком только при выборе."
                     } else {
                         "OpenAI получит отмеченные файлы целиком, включая метаданные. До 5 МБ, из них до 1 МБ текста."
                     };
                     info=format!("{note} {}",bundle.skipped);
-                    if bundle.database {"Таблицы и файлы"} else {"Состав ZIP"}
+                    if bundle.database {
+                        info.push_str("\n\nДоступные таблицы");
+                        for f in &bundle.files{
+                            if f.source.is_some(){info.push_str("\n");info.push_str(&f.label);}
+                        }
+                        if !items.is_empty(){info.push_str("\n\nДругие файлы в архиве");}
+                        "Состав базы"
+                    } else {"Состав ZIP"}
                 } else {
                     match attachments(store,s.day){
                         Ok(list)=>for item in list {let checked=s.draft.items.contains(&item);items.push((item,checked));},
@@ -1042,6 +1156,10 @@ impl Ui {
             return self.pop_page(env, a, store);
         }
         if let Some(job) = &s.job {
+            if c == Action && matches!(job.command, Estimate | Analyze | ExportSql) {
+                job.cancel.store(true, Ordering::Release);
+                s.status = "Останавливаю после текущего запроса…".into();
+            }
             if c == Action && job.command == Login {
                 job.cancel.store(true, Ordering::Release);
                 s.status = "Отменяю вход…".into();
@@ -1062,6 +1180,13 @@ impl Ui {
                     }
                 }
             }
+            Estimate => {
+                dawn::hide_keyboard(env, a)?;
+                s.size = None;
+                s.begin(env, a, path, Estimate, String::new());
+            }
+            ExportSql => return self.panel(env, a, store, Panel::ConfirmExport),
+            Analyze => {}
             Contents => return self.panel(env, a, store, Panel::Archive),
             Unfile => {
                 s.draft.file = None;
@@ -1099,6 +1224,29 @@ impl Ui {
             }
             Action => {
                 match v.panel {
+                    Panel::ConfirmExport => {
+                        s.begin(env, a, path, ExportSql, String::new());
+                    }
+                    Panel::ConfirmAnalysis => {
+                        let mut question = s.draft.text.trim().to_string();
+                        if question.is_empty() {
+                            question = FULL_DEFAULT.into();
+                        }
+                        if question.len() > 16000 {
+                            s.status = "Сократи вопрос до 16 КБ для полного анализа.".into();
+                        } else if s.begin(env, a, path, Analyze, question.clone()) {
+                            s.proposal = None;
+                            s.pending = Some(Draft {
+                                text: question,
+                                file: s.draft.file.take(),
+                                items: vec![],
+                            });
+                            s.draft.text.clear();
+                            s.partial.clear();
+                            v.replace(env, s)?;
+                            v.messages(env, a, s)?;
+                        }
+                    }
                     Panel::Review => {
                         if let Some(p) = &s.proposal {
                             match p.apply(env, &v.review, store) {
@@ -1150,6 +1298,12 @@ impl Ui {
                             .as_mut()
                             .and_then(|d| Arc::make_mut(d).archive.as_mut())
                         {
+                            let mut extras = flags.into_iter();
+                            let flags = bundle
+                                .files
+                                .iter()
+                                .map(|f| f.source.is_some() || extras.next().unwrap_or(false))
+                                .collect();
                             if let Err(msg) = bundle.choose(flags) {
                                 s.status = msg.into();
                                 return v.render(env, a, s);
@@ -1286,11 +1440,21 @@ impl Ui {
                 Ok(file) => {
                     s.status.clear();
                     let show = file.archive.as_ref().is_some_and(|b| {
-                        b.database
-                            || !b.selected.contains(&true)
-                            || !b.skipped.is_empty()
-                            || b.selected.contains(&false)
+                        !b.database
+                            && (!b.selected.contains(&true)
+                                || !b.skipped.is_empty()
+                                || b.selected.contains(&false))
                     });
+                    if let Some(db) = file.archive.as_ref().filter(|b| b.database) {
+                        s.status = if db.skipped.is_empty() {
+                            "OpenAI получит структуру базы и результаты запросов.".into()
+                        } else {
+                            format!(
+                                "OpenAI получит структуру и результаты запросов. {}",
+                                db.skipped
+                            )
+                        };
+                    }
                     s.draft.file = Some(Arc::new(file));
                     if show && s.active && views.as_ref().is_some_and(|v| v.panel == Panel::Feed) {
                         return self.panel(env, a, store, Panel::Archive);
@@ -1311,7 +1475,17 @@ impl Ui {
         let Some(job) = &s.job else { return Ok(()) };
         let before = s.partial.len();
         for chunk in job.deltas.try_iter() {
-            s.partial.push_str(&chunk);
+            if job.command == Command::Analyze {
+                if job.cancel.load(Ordering::Acquire) {
+                    continue;
+                }
+                s.status = chunk;
+                if let Some(v) = views.as_ref() {
+                    v.render(env, a, s)?;
+                }
+            } else {
+                s.partial.push_str(&chunk);
+            }
         }
         if before != s.partial.len() {
             if let Some(answer) = views.as_mut().and_then(|v| {
@@ -1338,13 +1512,19 @@ impl Ui {
         }
         let mut reset = false;
         match result {
+            Ok(Outcome::Saved(msg)) => s.status = msg,
+            Ok(Outcome::Estimate(size)) => {
+                s.size = Some(size);
+                if views.is_some() {
+                    return self.panel(env, a, store, Panel::ConfirmAnalysis);
+                }
+            }
             Ok(Outcome::Models(owner, models)) => {
                 s.catalog.update(owner, models);
                 s.remember(env, &self.private_dir);
                 s.active = true;
             }
             Ok(Outcome::Answer(answer)) => {
-                s.status.clear();
                 if let Some(q) = s.pending.take() {
                     if s.draft.file.is_none() {
                         s.draft.file = q.file.as_deref().and_then(|f| f.follow_up());
@@ -1404,6 +1584,9 @@ impl Ui {
                     }
                 }
                 if let Some(mut q) = s.pending.take() {
+                    if cmd == Command::Analyze {
+                        q.items = std::mem::take(&mut s.draft.items);
+                    }
                     if !s.draft.text.is_empty() {
                         q.text.push_str("\n\n");
                         q.text.push_str(&s.draft.text);

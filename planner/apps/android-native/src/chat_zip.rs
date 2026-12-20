@@ -28,7 +28,16 @@ pub struct Archive {
 impl Archive {
     pub fn summary(&self) -> String {
         let n = self.selected.iter().filter(|&&b| b).count();
-        let kind = if self.database { "SQLite" } else { "ZIP" };
+        if self.database {
+            let count = self.files.iter().filter(|f| f.source.is_some()).count();
+            let extras = n.saturating_sub(count);
+            return if extras > 0 {
+                format!("SQLite · таблиц {count} + {extras} файлов")
+            } else {
+                format!("SQLite · таблиц {count}")
+            };
+        }
+        let kind = "ZIP";
         if n == 0 {
             return format!("{kind} · выбери данные");
         }
@@ -37,16 +46,6 @@ impl Archive {
     pub fn choose(&mut self, flags: Vec<bool>) -> Result<(), &'static str> {
         if flags.len() != self.files.len() || !flags.contains(&true) {
             return Err("Отметь хотя бы один пункт.");
-        }
-        if self
-            .files
-            .iter()
-            .zip(&flags)
-            .filter(|(file, yes)| **yes && file.source.is_some())
-            .count()
-            > 64
-        {
-            return Err("Отметь до 64 таблиц за один раз.");
         }
         let mut budget = Budget::default();
         for (f, &yes) in self.files.iter().zip(&flags) {
@@ -107,7 +106,7 @@ pub fn open_db(reader: impl Read, size: usize, cache: &Path) -> Result<Archive, 
         database: true,
         wal: db.wal,
         files: db.tables.into_iter().map(Document::table).collect(),
-        selected: vec![false; total],
+        selected: vec![true; total],
         total,
         skipped,
     })
@@ -286,7 +285,9 @@ pub fn open_zip(reader: impl Read + Seek, size: usize, cache: &Path) -> Result<A
         return Err(format!("Не удалось прочитать файлы ZIP. {skipped}"));
     }
     if attempts > 0 || oversized_db {
-        selected.fill(false);
+        for (file, yes) in files.iter().zip(&mut selected) {
+            *yes = file.source.is_some();
+        }
         total = files.len();
     }
     Ok(Archive {
@@ -377,7 +378,7 @@ mod tests {
         bytes
     }
     #[test]
-    fn sqlite_standalone_and_zipped_require_opt_in_and_only_send_selection() {
+    fn sqlite_auto_catalog_includes_tables_and_keeps_other_files_local() {
         let data = sqlite(
             r#"CREATE TABLE "a""tasks" ("t""itle" TEXT, token TEXT, img BLOB, hidden TEXT AS (token));
             INSERT INTO "a""tasks" VALUES ('Встреча','SECRET',x'cafe');
@@ -402,13 +403,12 @@ mod tests {
                 text: "read".into(),
                 ..Default::default()
             };
-            assert!(draft.message(&[]).is_err());
+            assert!(draft.message(&[]).is_ok());
+            assert_eq!(d.tables().count(), 2);
             let a = d.archive.as_mut().unwrap();
             assert_eq!(a.files.len(), if name.ends_with("zip") { 3 } else { 2 });
             assert!(a.database && a.files[0].preview().contains("Встреча"));
-            let mut flags = a.selected.clone();
-            flags[0] = true;
-            a.choose(flags).unwrap();
+            assert_eq!(a.selected.iter().filter(|yes| **yes).count(), 2);
             d.append(&mut parts);
             assert!(parts.is_empty(), "raw preview is local");
             let table = d.tables().next().unwrap();

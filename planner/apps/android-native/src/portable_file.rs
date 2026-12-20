@@ -275,6 +275,17 @@ fn pending(env: &mut JNIEnv<'_>, values: &JObject<'_>, yes: bool) -> Result<()> 
 }
 
 fn write_download(env: &mut JNIEnv<'_>, resolver: &JObject<'_>, bytes: &[u8]) -> Result<()> {
+    let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    save_json(env, resolver, &format!("dayvector-{at}.json"), |file| {
+        Ok(file.write_all(bytes)?)
+    })
+}
+pub(super) fn save_json(
+    env: &mut JNIEnv<'_>,
+    resolver: &JObject<'_>,
+    name: &str,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
     let volume = env.new_string("external_primary")?;
     let downloads = env
         .call_static_method(
@@ -285,13 +296,7 @@ fn write_download(env: &mut JNIEnv<'_>, resolver: &JObject<'_>, bytes: &[u8]) ->
         )?
         .l()?;
     let props = env.new_object("android/content/ContentValues", "()V", &[])?;
-    let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    string_value(
-        env,
-        &props,
-        "_display_name",
-        &format!("dayvector-{at}.json"),
-    )?;
+    string_value(env, &props, "_display_name", name)?;
     string_value(env, &props, "mime_type", JSON)?;
     string_value(env, &props, "relative_path", "Download/DayVector/")?;
     pending(env, &props, true)?;
@@ -317,7 +322,7 @@ fn write_download(env: &mut JNIEnv<'_>, resolver: &JObject<'_>, bytes: &[u8]) ->
             )?
             .l()?;
         let mut file = owned_file(env, &descriptor)?;
-        file.write_all(bytes)?;
+        write(&mut file)?;
         file.sync_all()?;
         drop(file);
         let publish = env.new_object("android/content/ContentValues", "()V", &[])?;

@@ -40,3 +40,5 @@ mod model_list;
 mod chat_zip;
 #[cfg(any(target_os = "android", test))]
 mod database_agent;
+#[cfg(any(target_os = "android", test))]
+mod full_analysis;

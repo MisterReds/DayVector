@@ -59,6 +59,10 @@
             <ToggleButton android:id="@+id/chat_contents" style="@style/ChatOption" android:layout_width="wrap_content" android:layout_marginBottom="0dp" android:paddingHorizontal="8dp" android:textOn="Состав" android:textOff="Состав"/>
             <ToggleButton android:id="@+id/chat_unfile" style="@style/ChatIcon" android:drawableStart="@drawable/chat_close" android:contentDescription="Убрать файл"/>
         </LinearLayout>
+        <LinearLayout android:id="@+id/chat_db_tools" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:visibility="gone">
+            <ToggleButton android:id="@+id/chat_analyze" style="@style/ChatOption" android:layout_width="0dp" android:layout_weight="1" android:gravity="center" android:paddingHorizontal="4dp" android:textOn="Разобрать всё" android:textOff="Разобрать всё" android:layout_marginBottom="0dp" android:textSize="15sp"/>
+            <ToggleButton android:id="@+id/chat_export" style="@style/ChatOption" android:layout_width="0dp" android:layout_weight="1" android:gravity="center" android:paddingHorizontal="4dp" android:textOn="Сохранить JSON" android:textOff="Сохранить JSON" android:layout_marginBottom="0dp" android:textSize="15sp"/>
+        </LinearLayout>
         <LinearLayout android:id="@+id/chat_attached" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/chat_pill">
             <ToggleButton android:id="@+id/chat_preview" style="@style/ChatOption" android:layout_width="0dp" android:layout_weight="1" android:layout_marginBottom="0dp" android:background="@null" android:minHeight="48dp" android:maxLines="1" android:ellipsize="end" android:textColor="#065B54" android:drawableStart="@drawable/ico_notes"/>
             <ToggleButton android:id="@+id/chat_remove" style="@style/ChatIcon" android:drawableStart="@drawable/chat_close" android:contentDescription="Убрать план и заметки"/>

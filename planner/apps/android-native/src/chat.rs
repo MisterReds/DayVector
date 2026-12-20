@@ -397,6 +397,31 @@ impl Profile {
         )?;
         catalog(&v)
     }
+    pub fn analyze_all(
+        &self,
+        http: &Client,
+        model: &str,
+        question: &str,
+        doc: &crate::document::Document,
+        size: crate::full_analysis::Size,
+        stop: &AtomicBool,
+        progress: impl FnMut(String),
+    ) -> R<String> {
+        let wal = doc.archive.as_ref().is_some_and(|a| a.wal);
+        let tables = doc.tables().collect::<Vec<_>>();
+        crate::full_analysis::run(&tables, size, wal, stop, progress, |instructions, block| {
+            let body = json!({"model":model,"stream":true,"store":false,"instructions":instructions,
+                "input":[{"role":"user","content":[{"type":"input_text","text":question},{"type":"input_text","text":block}]}]});
+            let response = send(
+                http.post(format!("{RESOURCE}/responses"))
+                    .bearer_auth(&self.session.as_ref().ok_or(LOGIN)?.access)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    .body(body.to_string()),
+            )?;
+            read_stream(response, |_| {})
+        })
+    }
     pub fn ask(
         &self,
         http: &Client,

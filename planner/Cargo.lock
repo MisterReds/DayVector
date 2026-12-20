@@ -1327,6 +1327,7 @@ version = "0.1.0"
 name = "planner-local-store"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "dayvector-sync-client",
  "planner-domain",
