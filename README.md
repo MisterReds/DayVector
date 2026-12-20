@@ -4,7 +4,9 @@ DayVector — личный планировщик с нативным Android-к
 
 **Ранний доступ.** [Скачать APK для Android 9+ ARM64](https://github.com/MisterReds/DayVector/releases/latest) или добавить в Obtainium адрес `https://github.com/MisterReds/DayVector`. На физическом телефоне приёмка ещё не закончена. [План до 1.0](planner/docs/ROADMAP.md).
 
-В 0.8.7 [ассистент запоминает модель](planner/docs/ASSISTANT-STARTUP.md). Нажмите «+», удерживайте файл в загрузках и выберите «Поделиться → DayVector · Ассистент». Из ZIP можно отправить тексты. Контекст планировщика доступен через «План и заметки».
+В 0.8.8 нажмите **«+» в чате и выберите файл касанием**. [Системный диалог](planner/docs/FILE-PICKER.md) вернёт вложение к вашему вопросу. Отправка только по кнопке со стрелкой. Из ZIP можно отправить тексты.
+
+С 0.8.7 [ассистент запоминает модель](planner/docs/ASSISTANT-STARTUP.md). Контекст планировщика доступен через «План и заметки».
 
 В 0.8.6 [диктовка без таймера](planner/docs/LONG-DICTATION.md) работает параллельно с записью.
 Выберите модель один раз в «Ассистент → ⋯». Нажатие микрофона сразу начинает запись.
@@ -42,7 +44,7 @@ DayVector — личный планировщик с нативным Android-к
 - **Linux:** `(cd planner && cargo build --locked --release --manifest-path apps/server/Cargo.toml)`. Для локального запуска, резервных копий и закрытого HTTPS используйте [инструкцию сервера](planner/deploy/README.md).
 - [Android: проверки и выпуск](planner/apps/android-native/README.md) · [Перенос задач](planner/docs/LOCAL-PORTABILITY-V1.md) · [Hermes](planner/integrations/hermes/README.md) · [Первый мод](planner/docs/MOD-AUTHOR-QUICKSTART.md) · [Архитектура](planner/ARCHITECTURE.md).
 
-Текущий Android-клиент — `planner/apps/android-native`. Исторические Slint- и IME-эксперименты из исходного снимка исключены. В текущем APK нет Java/Kotlin, DEX и WebView.
+Текущий Android-клиент — `planner/apps/android-native`. Исторические Slint- и IME-эксперименты из исходного снимка исключены. Код приложения написан на Rust. Один служебный DEX для возврата из выбора файлов создаётся [генератором на Rust](planner/tools/activity-dex/src/main.rs). Исходников Java/Kotlin и WebView нет.
 
 ## Лицензия
 

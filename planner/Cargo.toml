@@ -1,6 +1,6 @@
 [workspace]
 exclude = ["apps/server", "apps/sync-client"]
-members = ["apps/android-native", "crates/domain", "crates/local-store", "crates/mod-contract"]
+members = ["tools/activity-dex", "apps/android-native", "crates/domain", "crates/local-store", "crates/mod-contract"]
 default-members = ["crates/domain", "crates/local-store", "crates/mod-contract"]
 resolver = "3"
 

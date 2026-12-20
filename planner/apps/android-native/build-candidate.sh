@@ -54,7 +54,15 @@ ns = '{http://schemas.android.com/apk/res/android}'
 root = m.getroot()
 assert root.get('package') == 'org.misterreds.planner.nativeqa'
 assert root.find('application').get(ns+'debuggable','false')=='false'
-assert root.find('application').get(ns+'hasCode')=='false'
+app = root.find('application')
+assert app.get(ns+'hasCode')=='true'
+target = 'org.misterreds.dayvector.DocumentActivity'
+assert any(a.get(ns+'name') == target for a in app.findall('activity'))
+launcher = next(a for a in app.findall('activity-alias') if a.get(ns+'name') == 'android.app.NativeActivity')
+assert launcher.get(ns+'targetActivity') == target and launcher.get(ns+'exported') == 'true'
+assert any(any(a.get(ns+'name') == 'android.intent.action.MAIN' for a in f.findall('action'))
+           and any(c.get(ns+'name') == 'android.intent.category.LAUNCHER' for c in f.findall('category'))
+           for f in launcher.findall('intent-filter'))
 root.set('package',app_id)
 root.set(ns+'versionCode',code)
 root.set(ns+'versionName',name)
@@ -66,7 +74,9 @@ if mode=='preview':
 PY
 "$build/aapt2" compile --dir res -o res.zip
 "$build/aapt2" link -o raw.apk -I "$ANDROID_HOME/platforms/android-35/android.jar" --manifest AndroidManifest.xml res.zip
-zip -q -0 raw.apk "$so"
+cargo run --manifest-path "$app/../../tools/activity-dex/Cargo.toml" --offline --locked --release -- "$work/classes.dex"
+"$build/dexdump" -c classes.dex
+zip -q -0 raw.apk "$so" classes.dex
 "$build/zipalign" -f -P 16 4 raw.apk aligned.apk
 apk=aligned.apk
 if [[ "$mode" == preview ]]; then
@@ -81,15 +91,25 @@ fi
 "$build/zipalign" -c -P 16 4 "$apk"
 "$build/aapt2" dump badging "$apk" >badging.txt
 grep -F "package: name='$id' versionCode='$code' versionName='$version'" badging.txt
-grep -F 'launchable-activity:' badging.txt
+# aapt2 badging omits launchers declared as activity-alias. Check linked XML too.
+"$build/aapt2" dump xmltree "$apk" --file AndroidManifest.xml >tree.txt
+for entry in 'android.app.NativeActivity' 'org.misterreds.dayvector.DocumentActivity' 'android.intent.action.MAIN' 'android.intent.category.LAUNCHER'; do
+    grep -Fq "\"$entry\"" tree.txt
+done
 ! grep -q 'application-debuggable' badging.txt || exit 1
 python3 - "$apk" "$so" "$mode" <<'PY'
-import re,sys,zipfile
+import hashlib,re,sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as apk:
     names = apk.namelist()
     assert set(['AndroidManifest.xml','resources.arsc',sys.argv[2]]) <= set(names)
     assert len(set(names))==len(names)
+    assert names.count('classes.dex') == 1
+    # Only the audited Rust-generated Activity is permitted.
+    assert hashlib.sha256(apk.read('classes.dex')).hexdigest() == 'cbc4b31f9d760b879f88397d5a103c32d8af0c6a81605c53d405997fbec0777a'
     for name in names:
+        if name == 'classes.dex':
+            continue
+        assert not name.lower().endswith(('.dex','.jar','.class','.cdex')), name
         assert name in {'AndroidManifest.xml','resources.arsc',sys.argv[2]} or name.startswith(('res/', 'META-INF/')),name
         b=apk.read(name)
         if name == sys.argv[2] and sys.argv[3] == 'unsigned':
@@ -106,7 +126,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
             if re.search(rb'http://127[.]0[.]0[.]1:[0-9]+/(?:api/accounts|v1)', b):
                 raise SystemExit('Test service found in release candidate.')
         assert not re.search(rb'(?:dex\n|cdex)[0-9]{3}\0|android[/\.]webkit[/\.]WebView',b),name
-    print('Native single ABI only; no bytecode or WebView signature.')
+    print('Verified native ABI, one pinned Activity DEX and no WebView signature.')
 PY
 mkdir -p "$(dirname "$out")"
 (set -C; cat "$apk" > "$out")

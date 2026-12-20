@@ -73,6 +73,7 @@ impl State {
         let raw = unsafe { activity.as_ref() };
         let mut env = unsafe { JNIEnv::from_raw(raw.env)? };
         let object = local_activity(&env, raw.clazz)?;
+        chat_file::bind_result(&mut env, &object)?;
         let window = env
             .call_method(&object, "getWindow", "()Landroid/view/Window;", &[])?
             .l()?;
@@ -222,7 +223,6 @@ unsafe extern "C" fn dispatch(fd: c_int, _events: c_int, data: *mut c_void) -> c
 
 unsafe extern "C" fn resume(activity: *mut ANativeActivity) {
     if let Some(s) = unsafe { (*activity).instance.cast::<State>().as_mut() } {
-        s.ui.resume_attachment();
         s.arm(true);
     }
 }

@@ -5,9 +5,14 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <queries><package android:name="com.openai.chatgpt"/></queries>
-    <application android:usesCleartextTraffic="false" android:allowBackup="false" android:hasCode="false" android:extractNativeLibs="false"
+    <application android:usesCleartextTraffic="false" android:allowBackup="false" android:hasCode="true" android:extractNativeLibs="false"
         android:icon="@mipmap/ic_launcher" android:label="@string/app_name" android:theme="@style/PlannerTheme">
-        <activity android:name="android.app.NativeActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+        <activity android:name="org.misterreds.dayvector.DocumentActivity" android:exported="false" android:windowSoftInputMode="adjustResize">
+            <meta-data android:name="android.app.lib_name" android:value="planner_android_native" />
+        </activity>
+        <!-- Preserve the launcher component used by previous releases. -->
+        <activity-alias android:name="android.app.NativeActivity" android:exported="true"
+            android:targetActivity="org.misterreds.dayvector.DocumentActivity">
             <meta-data android:name="android.app.lib_name" android:value="planner_android_native" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -40,9 +45,9 @@
                 <data android:mimeType="application/vnd.dayvector.backup+json" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
-        </activity>
+        </activity-alias>
         <activity-alias android:name=".ChatFile" android:label="DayVector · Ассистент"
-            android:targetActivity="android.app.NativeActivity" android:exported="true">
+            android:targetActivity="org.misterreds.dayvector.DocumentActivity" android:exported="true">
             <meta-data android:name="android.app.lib_name" android:value="planner_android_native"/>
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>

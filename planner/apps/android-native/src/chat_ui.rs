@@ -134,9 +134,7 @@ pub(super) struct Assistant {
     job: Option<Rc<Job>>,
     reader: Option<Rc<chat_file::Reader>>,
     has_context: bool,
-    waiting: Option<Rc<chat_file::Waiting>>,
     selection: Option<Rc<chat_file::Selection>>,
-    recipient: Option<std::rc::Weak<chat_file::Waiting>>,
     proposal: Option<Proposal>,
     history: Vec<Turn>,
     draft: Draft,
@@ -839,9 +837,7 @@ impl Ui {
             self.bind(env, a, root, id, super::Action::Chat(c))?;
         }
         let s = &mut self.chat;
-        if s.recipient.is_none() {
-            s.boot(env, &self.private_dir);
-        }
+        s.boot(env, &self.private_dir);
         let mut v = Views {
             root: env.new_global_ref(root)?,
             draft: named_ref(env, a, root, "chat_draft")?,
@@ -971,7 +967,6 @@ impl Ui {
         let s = &mut self.chat;
         let path = self.private_dir.join("assistant.sealed");
         v.capture(env, s)?;
-        s.waiting = None;
         if c == Mic && !s.voice.open() && s.voice.selected().is_none() {
             s.status = "Выбери модель для микрофона.".into();
             return self.panel(env, a, store, Panel::Settings);
@@ -1014,30 +1009,13 @@ impl Ui {
         match c {
             Files => {
                 dawn::hide_keyboard(env, a)?;
-                match chat_file::bind_result(env, a) {
-                    Ok(true) => {
-                        match chat_file::pick(env, a) {
-                            Ok(ticket) => s.selection = Some(ticket),
-                            Err(_) => {
-                                let _ = env.exception_clear();
-                                s.status = "Не удалось открыть выбор файла.".into();
-                            }
-                        }
-                        return v.render(env, a, s);
-                    }
-                    Ok(false) => {} // Stock NativeActivity has no result binding.
-                    Err(_) => {
-                        let _ = env.exception_clear();
-                        s.status = "Не удалось подключить выбор файла.".into();
-                        return v.render(env, a, s);
-                    }
-                }
-                match chat_file::Waiting::launch(env, a) {
-                    Ok(ticket) => s.waiting = Some(ticket),
+                match chat_file::pick(env, a) {
+                    Ok(ticket) => s.selection = Some(ticket),
                     Err(_) => {
                         let _ = env.exception_clear();
                         s.status =
-                            "Зажми файл в «Загрузках» → Поделиться → DayVector · Ассистент.".into();
+                            "Не удалось открыть выбор файла. Проверь системное приложение «Файлы»."
+                                .into();
                     }
                 }
             }
@@ -1200,7 +1178,7 @@ impl Ui {
         v.render(env, a, s)
     }
     pub(super) fn poll_chat(&mut self, env: &mut JNIEnv, a: &JObject, store: &Store) -> Result<()> {
-        if self.chat.recipient.is_none() && self.chat.poll_boot(env, &self.private_dir) {
+        if self.chat.poll_boot(env, &self.private_dir) {
             if self
                 .chat_views
                 .as_ref()
@@ -1240,17 +1218,7 @@ impl Ui {
                 v.render(env, a, s)?;
             }
         }
-        if let Some(result) = s
-            .waiting
-            .as_ref()
-            .and_then(|w| w.take())
-            .or_else(|| s.reader.as_ref().and_then(|r| r.poll()))
-        {
-            s.waiting = None;
-            if let Some(target) = s.recipient.take().and_then(|w| w.upgrade()) {
-                s.reader = None;
-                return target.deliver(env, a, result);
-            }
+        if let Some(result) = s.reader.as_ref().and_then(|r| r.poll()) {
             s.reader = None;
             match result {
                 Ok(file) => {
@@ -1383,11 +1351,6 @@ impl Ui {
 }
 
 impl Ui {
-    pub(in crate::android) fn resume_attachment(&mut self) {
-        if self.chat.waiting.as_ref().is_some_and(|w| !w.ready()) {
-            self.chat.waiting = None;
-        }
-    }
     pub(in crate::android) fn open_chat_text(&mut self, content: String) {
         match crate::conversation::shared_draft(&content) {
             Ok(text) => self.chat.draft.text = text.into(),
@@ -1397,7 +1360,6 @@ impl Ui {
     pub(in crate::android) fn open_chat_file(&mut self, input: Result<chat_file::Reader>) {
         match input {
             Ok(reader) => {
-                self.chat.recipient = chat_file::Waiting::receiver();
                 self.chat.reader = Some(Rc::new(reader));
             }
             Err(_) => {
