@@ -403,24 +403,36 @@ impl Profile {
         model: &str,
         question: &str,
         doc: &crate::document::Document,
-        size: crate::full_analysis::Size,
+        prepared: &crate::full_analysis::Prepared,
         stop: &AtomicBool,
-        progress: impl FnMut(String),
+        progress: impl Fn(crate::full_analysis::Update) + Sync,
     ) -> R<String> {
         let wal = doc.archive.as_ref().is_some_and(|a| a.wal);
         let tables = doc.tables().collect::<Vec<_>>();
-        crate::full_analysis::run(&tables, size, wal, stop, progress, |instructions, block| {
-            let body = json!({"model":model,"stream":true,"store":false,"instructions":instructions,
+        use crate::full_analysis::{is_answer, Update};
+        crate::full_analysis::run(
+            &tables,
+            prepared,
+            wal,
+            stop,
+            |s| progress(Update::Status(s)),
+            |instructions, block| {
+                let body = json!({"model":model,"stream":true,"store":false,"instructions":instructions,
                 "input":[{"role":"user","content":[{"type":"input_text","text":question},{"type":"input_text","text":block}]}]});
-            let response = send(
-                http.post(format!("{RESOURCE}/responses"))
-                    .bearer_auth(&self.session.as_ref().ok_or(LOGIN)?.access)
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "text/event-stream")
-                    .body(body.to_string()),
-            )?;
-            read_stream(response, |_| {})
-        })
+                let response = send(
+                    http.post(format!("{RESOURCE}/responses"))
+                        .bearer_auth(&self.session.as_ref().ok_or(LOGIN)?.access)
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "text/event-stream")
+                        .body(body.to_string()),
+                )?;
+                read_stream(response, |s| {
+                    if is_answer(instructions) && !stop.load(Ordering::Acquire) {
+                        progress(Update::Text(s.to_owned()))
+                    }
+                })
+            },
+        )
     }
     pub fn ask(
         &self,

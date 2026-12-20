@@ -3,7 +3,7 @@ mod plan_ui;
 #[path = "voice_ui.rs"]
 mod voice_ui;
 use super::super::{chat_file, portable_file};
-use crate::full_analysis::{self, Size};
+use crate::full_analysis::{self, Prepared, Update};
 const FULL_DEFAULT:&str="Проанализируй все доступные таблицы. Опиши содержание, связи и иерархию, историю изменений, удалённые и завершённые записи, пропуски и важные выводы.";
 use super::{super::sync_credentials::Sealed, *};
 use crate::chat::{self, Pending, Profile};
@@ -125,7 +125,7 @@ pub(super) struct Views {
     answer: Option<GlobalRef>,
 }
 enum Outcome {
-    Estimate(Size),
+    Estimate(Prepared),
     Saved(String),
     Models(String, Vec<(String, String)>),
     Answer(String),
@@ -133,7 +133,7 @@ enum Outcome {
 }
 struct Job {
     rx: Receiver<R<Outcome>>,
-    deltas: Receiver<String>,
+    deltas: Receiver<Update>,
     cancel: Arc<AtomicBool>,
     command: Command,
 }
@@ -154,7 +154,7 @@ pub(super) struct Assistant {
     history: Vec<Turn>,
     draft: Draft,
     pending: Option<Draft>,
-    size: Option<Size>,
+    prepared: Option<Arc<Prepared>>,
     partial: String,
     status: String,
     catalog: ModelList,
@@ -347,7 +347,11 @@ impl Assistant {
         let model = self.catalog.current().map(|m| m.0.clone());
         let history = context(&self.history);
         let file = self.draft.file.clone();
-        let size = self.size;
+        let prepared = if cmd == Command::Analyze {
+            self.prepared.take()
+        } else {
+            None
+        };
         let resolver = if cmd == Command::ExportSql {
             if !portable_file::export_supported(env).unwrap_or(false) {
                 return Err("Сохранение JSON доступно с Android 10.");
@@ -433,7 +437,7 @@ impl Assistant {
                                 &model.ok_or("Выбери модель.")?,
                                 &question,
                                 file.as_deref().ok_or("Выбери базу.")?,
-                                size.ok_or("Повтори проверку базы.")?,
+                                prepared.as_deref().ok_or("Повтори проверку базы.")?,
                                 &stop,
                                 |msg| {
                                     let _ = progress.send(msg);
@@ -449,7 +453,7 @@ impl Assistant {
                             &question,
                             &long.iter().chain(file.as_deref()).collect::<Vec<_>>(),
                             |s| {
-                                let _ = progress.send(s.into());
+                                let _ = progress.send(Update::Text(s.into()));
                             },
                         )?));
                     }
@@ -981,6 +985,9 @@ impl Ui {
             return Ok(());
         };
         let s = &mut self.chat;
+        if panel != Panel::ConfirmAnalysis {
+            s.prepared = None;
+        }
         let root = v.root.as_obj();
         dawn::hide_keyboard(env, a)?;
         env.call_method(root, "requestFocus", "()Z", &[])?;
@@ -1010,8 +1017,8 @@ impl Ui {
                 ("Сохранить JSON?",info.as_str())
             }
             Panel::ConfirmAnalysis=>{
-                let size=s.size.unwrap_or_default();
-                info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nПотребуется минимум {} запросов к модели. Это расходует лимит подписки. Держи чат открытым. Получишь сводку. Для каждой строки в файле выбери «Сохранить JSON».",size.rows,size.parts,size.bytes.div_ceil(1024),size.parts+1);
+                let size=s.prepared.as_ref().map(|p|p.size).unwrap_or_default();
+                info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nМинимум обращений к модели — {}. Это расходует лимит подписки. Держи чат открытым. Получишь сводку. Для каждой строки в файле выбери «Сохранить JSON».",size.rows,size.parts,size.bytes.div_ceil(1024),size.requests());
                 if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
                 ("Разобрать все строки?",info.as_str())
             }
@@ -1182,7 +1189,7 @@ impl Ui {
             }
             Estimate => {
                 dawn::hide_keyboard(env, a)?;
-                s.size = None;
+                s.prepared = None;
                 s.begin(env, a, path, Estimate, String::new());
             }
             ExportSql => return self.panel(env, a, store, Panel::ConfirmExport),
@@ -1474,17 +1481,22 @@ impl Ui {
         }
         let Some(job) = &s.job else { return Ok(()) };
         let before = s.partial.len();
-        for chunk in job.deltas.try_iter() {
-            if job.command == Command::Analyze {
-                if job.cancel.load(Ordering::Acquire) {
-                    continue;
+        let mut changed = false;
+        for update in job.deltas.try_iter() {
+            if job.cancel.load(Ordering::Acquire) {
+                continue;
+            }
+            match update {
+                Update::Status(msg) => {
+                    s.status = msg;
+                    changed = true;
                 }
-                s.status = chunk;
-                if let Some(v) = views.as_ref() {
-                    v.render(env, a, s)?;
-                }
-            } else {
-                s.partial.push_str(&chunk);
+                Update::Text(delta) => s.partial.push_str(&delta),
+            }
+        }
+        if changed {
+            if let Some(v) = views.as_ref() {
+                v.render(env, a, s)?;
             }
         }
         if before != s.partial.len() {
@@ -1514,8 +1526,8 @@ impl Ui {
         match result {
             Ok(Outcome::Saved(msg)) => s.status = msg,
             Ok(Outcome::Estimate(size)) => {
-                s.size = Some(size);
                 if views.is_some() {
+                    s.prepared = Some(Arc::new(size));
                     return self.panel(env, a, store, Panel::ConfirmAnalysis);
                 }
             }
