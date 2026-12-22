@@ -4,7 +4,11 @@ mod plan_ui;
 mod voice_ui;
 use super::super::{background, chat_file, portable_file};
 use crate::full_analysis::{self, Prepared, Update};
-use crate::reply;
+use crate::{
+    assignments::{self, Request, Vault},
+    reply,
+};
+use uuid::Uuid;
 const FULL_DEFAULT:&str="Проанализируй все доступные таблицы. Опиши содержание, связи и иерархию, историю изменений, удалённые и завершённые записи, пропуски и важные выводы.";
 use super::{super::sync_credentials::Sealed, *};
 use crate::chat::{self, Pending, Profile};
@@ -38,6 +42,12 @@ pub(super) enum Command {
     Contents,
     Estimate,
     Analyze,
+    Orders,
+    Detail(usize),
+    Resume(Uuid),
+    ReadOrder(usize, Uuid),
+    Forget,
+    DeleteOrder(Uuid),
     ExportSql,
     Unfile,
     Reject,
@@ -66,6 +76,9 @@ enum Panel {
     Models,
     Settings,
     ConfirmAnalysis,
+    Orders,
+    Detail(usize),
+    ConfirmDelete(usize),
     ConfirmExport,
     ConfirmClear,
     ConfirmLogout,
@@ -131,11 +144,14 @@ enum Outcome {
     Models(String, Vec<(String, String)>),
     Answer(String),
     Logout(bool),
+    Orders(Vec<assignments::Card>),
+    Report(usize, String),
 }
 struct Job {
     rx: Receiver<R<Outcome>>,
     deltas: Receiver<Update>,
     cancel: Arc<AtomicBool>,
+    checkpoint: Arc<AtomicBool>,
     command: Command,
 }
 impl Drop for Job {
@@ -163,6 +179,40 @@ pub(super) struct Assistant {
     active: bool,
     loaded: bool,
     recover: bool,
+    orders: Vec<assignments::Card>,
+    report: String,
+}
+fn orders(env: &mut JNIEnv, path: &Path, profile: &Profile) -> R<Vault> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    if !profile.active() || profile.owner().is_empty() {
+        return Err("Сначала войди в ChatGPT.");
+    }
+    let dir = path.parent().ok_or(STORAGE)?;
+    let key_path = dir.join("analysis-key.sealed");
+    let key = match Sealed::read_chat(env, &key_path).map_err(|_| STORAGE)? {
+        Some(data) => {
+            let (owner, key): (String, [u8; 32]) =
+                serde_json::from_str(&data).map_err(|_| STORAGE)?;
+            if owner != profile.owner() {
+                return Err("Поручения принадлежат другому аккаунту.");
+            }
+            Zeroizing::new(key)
+        }
+        None => {
+            if dir.join(assignments::ROOT).exists() {
+                return Err(STORAGE);
+            }
+            let mut key = Zeroizing::new([0u8; 32]);
+            SystemRandom::new()
+                .fill(key.as_mut())
+                .map_err(|_| STORAGE)?;
+            let record =
+                Zeroizing::new(serde_json::to_vec(&(profile.owner(), &*key)).map_err(|_| STORAGE)?);
+            Sealed::save_chat(env, &key_path, &record).map_err(|_| STORAGE)?;
+            key
+        }
+    };
+    Vault::open(dir, &*key)
 }
 fn save(env: &mut JNIEnv, path: &Path, p: &Profile) -> R<()> {
     let data = Zeroizing::new(serde_json::to_vec(p).map_err(|_| STORAGE)?);
@@ -393,6 +443,8 @@ impl Assistant {
         let vm = env.get_java_vm().map_err(|_| STORAGE)?;
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
+        let checkpoint = Arc::new(AtomicBool::new(matches!(cmd, Command::Resume(_))));
+        let saved = checkpoint.clone();
         let model = self.catalog.current().map(|m| m.0.clone());
         let history = context(&self.history);
         let file = self.draft.file.clone();
@@ -415,8 +467,8 @@ impl Assistant {
         } else {
             None
         };
-        let ticket = if matches!(cmd, Command::Send | Command::Analyze) {
-            Some(background::Ticket::begin(env,a,&path,cancel.clone(),cmd==Command::Analyze)
+        let ticket = if matches!(cmd, Command::Send | Command::Analyze | Command::Resume(_)) {
+            Some(background::Ticket::begin(env,a,&path,cancel.clone(),cmd!=Command::Send)
                 .map_err(|_|"Не удалось запустить фоновую обработку. Проверь, завершён ли предыдущий запрос.")?)
         } else {
             None
@@ -468,7 +520,20 @@ impl Assistant {
                         Some((listener, profile)) => (Some(listener), profile),
                         None => (None, load(&mut env, &path)?),
                     };
+                    if matches!(cmd,Command::Orders|Command::DeleteOrder(_)|Command::ReadOrder(..)){
+                        let vault=orders(&mut env,&path,&profile)?;
+                        match cmd{
+                            Command::DeleteOrder(id)=>vault.delete(id)?,
+                            Command::ReadOrder(i,id)=>return Ok(Outcome::Report(i,vault.get(id)?.read("answer")?)),
+                            _=>{}
+                        }
+                        return vault.list().map(Outcome::Orders);
+                    }
                     if cmd == Command::Logout {
+                        let root=path.with_file_name(assignments::ROOT);
+                        if root.exists(){std::fs::remove_dir_all(&root).map_err(|_|"Не удалось очистить поручения. Повтори выход.")?;}
+                        let key=path.with_file_name("analysis-key.sealed");
+                        if key.exists(){std::fs::remove_file(key).map_err(|_|STORAGE)?;}
                         let revoked = chat::http().and_then(|http| profile.revoke(&http)).is_ok();
                         profile.clear();
                         let _ = std::fs::remove_file(&receipt);
@@ -476,6 +541,30 @@ impl Assistant {
                         let _ =
                             std::fs::remove_file(path.with_file_name("assistant-models.sealed"));
                         return Ok(Outcome::Logout(revoked));
+                    }
+                    let vault;
+                    let order=if matches!(cmd,Command::Analyze|Command::Resume(_)){
+                        vault=orders(&mut env,&path,&profile)?;
+                        Some(if let Command::Resume(id)=cmd{
+                            vault.get(id)?
+                        }else{
+                            let doc=file.as_deref().ok_or("Выбери базу.")?;
+                            let prepared=prepared.as_deref().ok_or("Повтори проверку базы.")?;
+                            let req=Request::new(doc.label.clone(),question.clone(),model.clone().ok_or("Выбери модель.")?,prepared.size,doc.archive.as_ref().is_some_and(|a|a.wal));
+                            let tables=doc.tables().collect::<Vec<_>>();
+                            vault.create(req,|o|full_analysis::stage(&tables,prepared,o,&stop))?
+                        })
+                    }else{None};
+                    if order.is_some(){
+                        saved.store(true,Ordering::Release);
+                        let _=progress.send(Update::Status("Поручение сохранено. Начинаю разбор…".into()));
+                    }
+                    if ticket.is_some() {
+                        owner = Some(profile.owner().to_owned());
+                        let marker = reply::encode(profile.owner(),order.as_ref().map(|_|"Проверь «Поручения». Если разбор прервался, его можно продолжить без исходного файла."));
+                        if Sealed::save_chat(&mut env, &receipt, marker.as_bytes()).is_err() {
+                            let _ = env.exception_clear();
+                        }
                     }
                     let http = chat::http()?;
                     if let Some(p) = pending {
@@ -488,21 +577,11 @@ impl Assistant {
                     } else if profile.refresh(&http)? {
                         save(&mut env, &path, &profile)?;
                     }
-                    if ticket.is_some() {
-                        owner = Some(profile.owner().to_owned());
-                        let marker = reply::encode(profile.owner(), None);
-                        if Sealed::save_chat(&mut env, &receipt, marker.as_bytes()).is_err() {
-                            let _ = env.exception_clear();
-                        }
-                    }
-                    if cmd == Command::Analyze {
+                    if let Some(order)=order {
                         return profile
                             .analyze_all(
                                 &http,
-                                &model.ok_or("Выбери модель.")?,
-                                &question,
-                                file.as_deref().ok_or("Выбери базу.")?,
-                                prepared.as_deref().ok_or("Повтори проверку базы.")?,
+                                &order,
                                 &stop,
                                 |msg| {
                                     if let (Some(t), Update::Status(stage)) = (&ticket, &msg) {
@@ -551,6 +630,7 @@ impl Assistant {
             rx,
             deltas,
             cancel,
+            checkpoint,
             command: cmd,
         }));
         self.status = match cmd {
@@ -565,7 +645,10 @@ impl Assistant {
                 "Проверяю данные в SQLite…"
             }
             Command::Estimate => "Проверяю число строк и объём…",
-            Command::Analyze => "Начинаю анализ SQLite…",
+            Command::Analyze => "Сохраняю части для продолжения…",
+            Command::Resume(_) => "Продолжаю разбор…",
+            Command::Orders | Command::ReadOrder(..) => "Открываю поручения…",
+            Command::DeleteOrder(_) => "Удаляю поручение…",
             Command::ExportSql => "Сохраняю таблицы…",
             Command::Send => "",
             Command::Logout => "Завершаю сеанс…",
@@ -724,7 +807,16 @@ impl Views {
         );
         let archive = s.draft.file.as_ref().and_then(|d| d.archive.as_ref());
         let action = match self.panel {
+            Panel::Detail(i) if !s.orders[i].finished && !busy => "Продолжить",
+            Panel::ConfirmDelete(_) if !busy => "Удалить",
             Panel::ConfirmAnalysis => "Отправить все части",
+            Panel::Feed
+                if s.job
+                    .as_ref()
+                    .is_some_and(|j| j.checkpoint.load(Ordering::Acquire)) =>
+            {
+                "Пауза"
+            }
             Panel::ConfirmExport => "Сохранить в Загрузки",
             Panel::Feed
                 if s.job
@@ -745,6 +837,14 @@ impl Views {
         };
         for (id, yes) in [
             ("chat_feed", feed),
+            (
+                "chat_orders",
+                feed && !busy && s.active && s.reader.is_none(),
+            ),
+            (
+                "chat_forget_order",
+                matches!(self.panel, Panel::Detail(_)) && !busy,
+            ),
             ("chat_reject", self.panel == Panel::Review),
             (
                 "chat_db_tools",
@@ -1019,6 +1119,8 @@ impl Ui {
             ("voice_done", VoiceDone),
             ("chat_forget_voice", ForgetVoice),
             ("chat_analyze", Estimate),
+            ("chat_orders", Orders),
+            ("chat_forget_order", Forget),
             ("chat_export", ExportSql),
             ("chat_contents", Contents),
             ("chat_unfile", Unfile),
@@ -1078,7 +1180,7 @@ impl Ui {
         self.clicks.retain(|b| {
             !matches!(
                 b.action,
-                Action::Chat(Command::Select(_) | Command::Expand(_))
+                Action::Chat(Command::Select(_) | Command::Expand(_) | Command::Detail(_))
             )
         });
         let list = view(env, a, root, "chat_options")?;
@@ -1092,6 +1194,31 @@ impl Ui {
             "В чате видны последние 20 пар реплик до закрытия процесса. Только кнопка «Применить выбранное» меняет задачи.");
         let mut info;
         let body = match panel {
+            Panel::Orders=>{
+                for (i,card) in s.orders.iter().enumerate(){
+                    env.with_local_frame(20,|env|->Result<()>{
+                        let b=inflate(env,a,"chat_model")?;
+                        let title=card.request.title.lines().next().unwrap_or("SQLite");
+                        let excerpt=card.request.question.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let short=if excerpt.chars().count()>47{format!("{}…",excerpt.chars().take(46).collect::<String>())}else{excerpt};
+                        button_text(env,&b,&format!("{}\n{title}\n{short}",card.status()))?;
+                        add(env,&list,&b)?;
+                        self.clicks.push(Click{button:env.new_global_ref(b)?,action:Action::Chat(Command::Detail(i))});
+                        Ok(())
+                    })?;
+                }
+                ("Поручения",if s.orders.is_empty(){"Здесь появятся разборы SQLite. Прикрепи базу или ZIP и нажми «Разобрать всё»."}else{"Открой результат или продолжи разбор с сохранённого места."})
+            }
+            Panel::Detail(i)=>{
+                let card=&s.orders[i];
+                info=card.details();
+                if card.finished{info.push_str("\n\n");info.push_str(&s.report);}
+                (if card.finished{"Результат"}else{"Продолжить разбор?"},info.as_str())
+            }
+            Panel::ConfirmDelete(i)=>{
+                info=format!("{}\n\nСохранённые части и результат исчезнут из поручений. Сообщения в чате и исходный файл останутся.",s.orders[i].request.title);
+                ("Удалить поручение?",info.as_str())
+            }
             Panel::ConfirmExport=>{
                 let count=s.draft.file.as_ref().map_or(0,|d|d.tables().count());
                 info=format!("Доступно таблиц {count}. Все строки и обычные столбцы, включая двоичные данные и скрытые от ИИ поля, будут сохранены без шифрования в Загрузки/DayVector. Файл может содержать пароли, токены и личные данные. Не передавай его посторонним. В OpenAI ничего не отправляется.");
@@ -1100,7 +1227,7 @@ impl Ui {
             }
             Panel::ConfirmAnalysis=>{
                 let size=s.prepared.as_ref().map(|p|p.size).unwrap_or_default();
-                info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nМинимум обращений к модели — {}. Это расходует лимит подписки. Чат можно свернуть. Получишь сводку. Для каждой строки в файле выбери «Сохранить JSON».",size.rows,size.parts,size.bytes.div_ceil(1024),size.requests());
+                info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nМинимум обращений к модели — {}. Это расходует лимит подписки. Чат можно свернуть. Для продолжения сохраним вопрос и части на телефоне в зашифрованном виде. После разбора останутся вопрос и итог до удаления поручения или выхода из аккаунта. Для каждой строки в файле выбери «Сохранить JSON».",size.rows,size.parts,size.bytes.div_ceil(1024),size.requests());
                 if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
                 ("Разобрать все строки?",info.as_str())
             }
@@ -1136,8 +1263,8 @@ impl Ui {
                 ("Выбери модель","Доступно по твоему плану ChatGPT. Смена модели сохранит переписку.")
             }
             Panel::Settings => ("Настройки чата",privacy),
-            Panel::ConfirmClear=>("Начать новый чат?","Переписка, черновик и вложения исчезнут из чата. Твои задачи и записи останутся в планировщике."),
-            Panel::ConfirmLogout=>("Выйти из ChatGPT?","Переписка и черновик очистятся. Для следующего разговора понадобится вход через браузер."),
+            Panel::ConfirmClear=>("Начать новый чат?","Переписка, черновик и вложения исчезнут из чата. Задачи, записи и поручения останутся."),
+            Panel::ConfirmLogout=>("Выйти из ChatGPT?","Переписка, черновик и все поручения удалятся. Для следующего разговора понадобится вход через браузер."),
             Panel::Archive|Panel::Attach=>{
                 let mut items = Vec::new();
                 let heading = if panel == Panel::Archive {
@@ -1235,6 +1362,12 @@ impl Ui {
             return v.render(env, a, s);
         }
         if c == Back {
+            if let Panel::ConfirmDelete(i) = v.panel {
+                return self.panel(env, a, store, Panel::Detail(i));
+            }
+            if matches!(v.panel, Panel::Detail(_)) {
+                return self.panel(env, a, store, Panel::Orders);
+            }
             if v.panel != Panel::Feed {
                 return self.panel(env, a, store, Panel::Feed);
             }
@@ -1245,9 +1378,9 @@ impl Ui {
             return self.pop_page(env, a, store);
         }
         if let Some(job) = &s.job {
-            if c == Action && matches!(job.command, Estimate | Analyze | ExportSql) {
+            if c == Action && matches!(job.command, Estimate | Analyze | Resume(_) | ExportSql) {
                 job.cancel.store(true, Ordering::Release);
-                s.status = "Останавливаю после текущего запроса…".into();
+                s.status = "Завершаю текущие запросы…".into();
             }
             if c == Action && job.command == Login {
                 job.cancel.store(true, Ordering::Release);
@@ -1257,6 +1390,25 @@ impl Ui {
         }
         s.status.clear();
         match c {
+            Orders => {
+                dawn::hide_keyboard(env, a)?;
+                s.begin(env, a, path, Orders, String::new());
+            }
+            Detail(i) => {
+                if let Some(card) = s.orders.get(i) {
+                    if card.finished {
+                        s.begin(env, a, path, ReadOrder(i, card.id), String::new());
+                    } else {
+                        return self.panel(env, a, store, Panel::Detail(i));
+                    }
+                }
+            }
+            Forget => {
+                if let Panel::Detail(i) = v.panel {
+                    return self.panel(env, a, store, Panel::ConfirmDelete(i));
+                }
+            }
+            ReadOrder(..) | Resume(_) | DeleteOrder(_) => {}
             Files => {
                 dawn::hide_keyboard(env, a)?;
                 match chat_file::pick(env, a) {
@@ -1313,6 +1465,23 @@ impl Ui {
             }
             Action => {
                 match v.panel {
+                    Panel::Detail(i) if !s.orders[i].finished => {
+                        let card = &s.orders[i];
+                        let question = card.request.question.clone();
+                        if s.begin(env, a, path, Resume(card.id), String::new()) {
+                            s.proposal = None;
+                            s.pending = Some(Draft {
+                                text: question,
+                                ..Draft::default()
+                            });
+                            s.partial.clear();
+                            v.messages(env, a, s)?;
+                        }
+                    }
+                    Panel::ConfirmDelete(i) => {
+                        s.report.clear();
+                        s.begin(env, a, path, DeleteOrder(s.orders[i].id), String::new());
+                    }
                     Panel::ConfirmExport => {
                         s.begin(env, a, path, ExportSql, String::new());
                     }
@@ -1620,7 +1789,9 @@ impl Ui {
             Ok(r) => r,
         };
         let cmd = job.command;
-        if matches!(cmd, Command::Send | Command::Analyze) {
+        let paused = job.cancel.load(Ordering::Acquire);
+        let saved = job.checkpoint.load(Ordering::Acquire);
+        if matches!(cmd, Command::Send | Command::Analyze | Command::Resume(_)) {
             background::dismiss(env, a);
             let _ = std::fs::remove_file(self.private_dir.join(reply::FILE));
         }
@@ -1631,6 +1802,19 @@ impl Ui {
         }
         let mut reset = false;
         match result {
+            Ok(Outcome::Orders(cards)) => {
+                s.orders = cards;
+                s.report.clear();
+                if views.is_some() {
+                    return self.panel(env, a, store, Panel::Orders);
+                }
+            }
+            Ok(Outcome::Report(i, text)) => {
+                s.report = text;
+                if views.is_some() {
+                    return self.panel(env, a, store, Panel::Detail(i));
+                }
+            }
             Ok(Outcome::Saved(msg)) => s.status = msg,
             Ok(Outcome::Estimate(size)) => {
                 if views.is_some() {
@@ -1701,6 +1885,21 @@ impl Ui {
                         Err(_) => {
                             let _ = env.exception_clear();
                         }
+                    }
+                }
+                if matches!(cmd, Command::Analyze | Command::Resume(_)) {
+                    if saved {
+                        s.status = if paused {
+                            "На паузе. Продолжи в «Поручениях».".into()
+                        } else {
+                            format!("{msg} Продолжи в «Поручениях».")
+                        };
+                        if let Some(q) = s.pending.take() {
+                            if s.draft.file.is_none() {
+                                s.draft.file = q.file;
+                            }
+                        }
+                        reset = true;
                     }
                 }
                 if let Some(mut q) = s.pending.take() {

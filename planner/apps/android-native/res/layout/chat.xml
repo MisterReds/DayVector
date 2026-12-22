@@ -6,6 +6,7 @@
         <ToggleButton android:id="@+id/chat_more" style="@style/ChatIcon" android:drawableStart="@drawable/chat_more" android:contentDescription="Настройки чата"/>
     </LinearLayout>
     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#E7E9E5"/>
+    <ToggleButton android:id="@+id/chat_orders" style="@style/ChatOption" android:layout_marginHorizontal="16dp" android:layout_marginTop="8dp" android:minHeight="48dp" android:drawableEnd="@drawable/chat_up" android:textOn="Поручения" android:textOff="Поручения" android:visibility="gone"/>
     <ScrollView android:id="@+id/chat_feed" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:fillViewport="true">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingHorizontal="18dp" android:paddingVertical="12dp">
             <LinearLayout android:id="@+id/chat_welcome" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical" android:gravity="center">
@@ -42,6 +43,7 @@
         </LinearLayout>
     </ScrollView>
     <TextView android:id="@+id/chat_status" style="@style/ChatLabel" android:gravity="center" android:paddingHorizontal="18dp" android:paddingVertical="6dp" android:accessibilityLiveRegion="polite"/>
+    <ToggleButton android:id="@+id/chat_forget_order" style="@style/ChatOption" android:visibility="gone" android:textColor="@color/planner_overdue" android:layout_marginHorizontal="16dp" android:gravity="center" android:textOn="Удалить поручение" android:textOff="Удалить поручение"/>
     <ToggleButton android:id="@+id/chat_reject" style="@style/ChatOption" android:gravity="center" android:layout_marginHorizontal="16dp" android:textOn="Отклонить план" android:textOff="Отклонить план"/>
     <ToggleButton android:id="@+id/chat_action" style="@style/ChatPrimary" android:layout_marginHorizontal="16dp"/>
     <LinearLayout android:id="@+id/voice_box" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="12dp" android:layout_marginVertical="9dp" android:padding="12dp" android:background="@drawable/chat_composer" android:visibility="gone">

@@ -42,6 +42,8 @@ mod chat_zip;
 mod database_agent;
 #[cfg(any(target_os = "android", test))]
 mod full_analysis;
+#[cfg(any(target_os = "android", test))]
+mod assignments;
 
 #[cfg(any(target_os = "android", test))]
 mod reply;

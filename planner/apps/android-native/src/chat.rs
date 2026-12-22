@@ -400,20 +400,15 @@ impl Profile {
     pub fn analyze_all(
         &self,
         http: &Client,
-        model: &str,
-        question: &str,
-        doc: &crate::document::Document,
-        prepared: &crate::full_analysis::Prepared,
+        order: &crate::assignments::Order,
         stop: &AtomicBool,
         progress: impl Fn(crate::full_analysis::Update) + Sync,
     ) -> R<String> {
-        let wal = doc.archive.as_ref().is_some_and(|a| a.wal);
-        let tables = doc.tables().collect::<Vec<_>>();
+        let model = &order.request.model;
+        let question = &order.request.question;
         use crate::full_analysis::{is_answer, Update};
-        crate::full_analysis::run(
-            &tables,
-            prepared,
-            wal,
+        crate::full_analysis::execute(
+            order,
             stop,
             |s| progress(Update::Status(s)),
             |instructions, block| {
