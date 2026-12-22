@@ -26,7 +26,47 @@ const INVALID: &str = "Не удалось проверить ответ OpenAI.
 const LOGIN: &str = "Выйди из ChatGPT и подключись заново.";
 const DENIED: &str = "Нет доступа к моделям. Проверь разрешение на использование плана ChatGPT.";
 const CANCEL: &str = "Вход отменён.";
-const BROKEN: &str = "Ответ прервался. Сообщение осталось в редакторе.";
+const BROKEN: &str = "Связь оборвалась до завершения ответа.";
+const TIMEOUT: &str = "Время ожидания ответа OpenAI истекло.";
+const LIMIT: &str = "Достигнут лимит ChatGPT. Попробуй позже.";
+const TOO_LARGE: &str = "Запрос превышает лимит размера для модели.";
+const TOO_LONG: &str = "Ответ превысил ограничение DayVector.";
+const INVALID_STREAM: &str = "Не удалось прочитать поток ответа OpenAI.";
+const SERVER: &str = "Ошибка на стороне OpenAI. Попробуй позже.";
+
+fn stream_failure(event: &Value) -> &'static str {
+    // Only known codes. Provider messages may quote private input.
+    let code = [
+        "/response/incomplete_details/reason",
+        "/response/error/code",
+        "/error/code",
+        "/code",
+    ]
+    .into_iter()
+    .find_map(|path| event.pointer(path)?.as_str());
+    match code {
+        Some("max_output_tokens" | "length") => "Модель исчерпала лимит длины ответа.",
+        Some("context_length_exceeded" | "request_too_large") => TOO_LARGE,
+        Some("rate_limit_exceeded" | "insufficient_quota") => LIMIT,
+        Some("content_filter" | "content_policy_violation") => "Фильтр OpenAI остановил ответ.",
+        Some("model_not_found" | "unsupported_model") => "Выбранная модель недоступна.",
+        Some("timeout" | "request_timeout") => TIMEOUT,
+        Some("server_error" | "overloaded") => SERVER,
+        _ if event["type"] == "response.incomplete" => "Модель вернула незавершённый ответ.",
+        _ => "OpenAI сообщил об ошибке при подготовке ответа.",
+    }
+}
+fn stream_io(e: std::io::Error) -> &'static str {
+    if e.kind() == std::io::ErrorKind::TimedOut
+        || e.get_ref()
+            .and_then(|source| source.downcast_ref::<reqwest::Error>())
+            .is_some_and(reqwest::Error::is_timeout)
+    {
+        TIMEOUT
+    } else {
+        BROKEN
+    }
+}
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -328,12 +368,17 @@ pub fn http() -> R<Client> {
         .map_err(|_| NETWORK)
 }
 fn send(req: RequestBuilder) -> R<Response> {
-    let res = req.send().map_err(|_| NETWORK)?;
+    let res = req
+        .send()
+        .map_err(|e| if e.is_timeout() { TIMEOUT } else { NETWORK })?;
     match res.status().as_u16() {
         200 => Ok(res),
         401 => Err(LOGIN),
         403 => Err(DENIED),
-        429 => Err("Лимит ChatGPT. Проверь Manage usage или попробуй позже."),
+        429 => Err(LIMIT),
+        413 => Err(TOO_LARGE),
+        408 | 504 => Err(TIMEOUT),
+        500..=599 => Err(SERVER),
         400 => Err("OpenAI отклонил запрос. Проверь модель или выйди и подключись заново."),
         _ => Err(NETWORK),
     }
@@ -401,6 +446,7 @@ impl Profile {
         &self,
         http: &Client,
         order: &crate::assignments::Order,
+        recovery: bool,
         stop: &AtomicBool,
         progress: impl Fn(crate::full_analysis::Update) + Sync,
     ) -> R<String> {
@@ -409,6 +455,7 @@ impl Profile {
         use crate::full_analysis::{is_answer, Update};
         crate::full_analysis::execute(
             order,
+            recovery,
             stop,
             |s| progress(Update::Status(s)),
             |instructions, block| {
@@ -419,6 +466,7 @@ impl Profile {
                         .bearer_auth(&self.session.as_ref().ok_or(LOGIN)?.access)
                         .header("Content-Type", "application/json")
                         .header("Accept", "text/event-stream")
+                        .timeout(Duration::from_secs(300))
                         .body(body.to_string()),
                 )?;
                 read_stream(response, |s| {
@@ -516,22 +564,45 @@ fn stream(reader: impl Read) -> R<String> {
 }
 fn read_stream(reader: impl Read, mut progress: impl FnMut(&str)) -> R<String> {
     let mut answer = String::new();
-    for line in BufReader::new(reader.take(8_000_000)).lines() {
-        let line = line.map_err(|_| BROKEN)?;
+    let mut stream = reader.take(8_000_000);
+    let mut done = String::new();
+    for line in BufReader::new(&mut stream).lines() {
+        let line = line.map_err(stream_io)?;
         let Some(data) = line.strip_prefix("data:") else {
             continue;
         };
-        let event: Value = serde_json::from_str(data).map_err(|_| BROKEN)?;
+        let data = data.trim();
+        if data == "[DONE]" {
+            return Err(BROKEN);
+        }
+        if data.is_empty() {
+            continue;
+        }
+        let event: Value = serde_json::from_str(data).map_err(|_| INVALID_STREAM)?;
         match event["type"].as_str() {
             Some("response.output_text.delta") => {
-                let delta = field(&event, "delta")?;
+                let delta = event["delta"].as_str().ok_or(INVALID_STREAM)?;
                 if answer.len() + delta.len() > 64000 {
-                    return Err(BROKEN);
+                    return Err(TOO_LONG);
                 }
                 answer.push_str(delta);
                 progress(delta);
             }
+            Some("response.output_text.done") => {
+                if let Some(text) = event["text"].as_str() {
+                    if !done.is_empty() {
+                        done.push('\n');
+                    }
+                    if done.len() + text.len() > 64000 {
+                        return Err(TOO_LONG);
+                    }
+                    done.push_str(text);
+                }
+            }
             Some("response.completed") => {
+                if answer.is_empty() {
+                    answer = done;
+                }
                 if let Some(outputs) = event["response"]["output"].as_array() {
                     let text = outputs
                         .iter()
@@ -545,19 +616,25 @@ fn read_stream(reader: impl Read, mut progress: impl FnMut(&str)) -> R<String> {
                         answer = text;
                     }
                 }
-                if answer.trim().is_empty() || answer.len() > 64000 {
-                    return Err(BROKEN);
+                if answer.len() > 64000 {
+                    return Err(TOO_LONG);
+                }
+                if answer.trim().is_empty() {
+                    return Err("Модель завершила ответ без текста.");
                 }
                 return Ok(answer);
             }
-            Some("error" | "response.failed" | "response.incomplete") => return Err(BROKEN),
+            Some("error" | "response.failed" | "response.incomplete" | "response.cancelled") => {
+                return Err(stream_failure(&event))
+            }
             _ => {}
         }
-        if answer.len() > 64000 {
-            return Err(BROKEN);
-        }
     }
-    Err(BROKEN)
+    Err(if stream.limit() == 0 {
+        TOO_LONG
+    } else {
+        BROKEN
+    })
 }
 
 #[cfg(test)]
@@ -687,6 +764,42 @@ mod tests {
         let mut display = String::new();
         assert!(read_stream(events.as_bytes(), |s| display.push_str(s)).is_err());
         assert_eq!(display, "Добрый день");
+    }
+    #[test]
+    fn stream_errors_hide_provider_details() {
+        for (event, expected) in [
+            (
+                json!({"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"secret"}}}),
+                TOO_LARGE,
+            ),
+            (
+                json!({"type":"error","code":"rate_limit_exceeded","message":"secret"}),
+                LIMIT,
+            ),
+            (
+                json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}),
+                "Модель исчерпала лимит длины ответа.",
+            ),
+            (
+                json!({"type":"error","code":"secret","message":"secret"}),
+                "OpenAI сообщил об ошибке при подготовке ответа.",
+            ),
+        ] {
+            assert_eq!(stream(format!("data:{event}\n").as_bytes()), Err(expected));
+        }
+        assert_eq!(stream_io(std::io::ErrorKind::TimedOut.into()), TIMEOUT);
+        assert_eq!(stream(b"data: [DONE]\n".as_slice()), Err(BROKEN));
+        assert_eq!(stream(b"data:{\n".as_slice()), Err(INVALID_STREAM));
+    }
+    #[test]
+    fn done_text_is_committed_only_with_completion() {
+        let text =
+            ":ping\r\ndata: {\"type\":\"response.output_text.done\",\"text\":\"итог\"}\r\n\r\n";
+        assert_eq!(stream(text.as_bytes()), Err(BROKEN));
+        assert_eq!(
+            stream(format!("{text}data:{{\"type\":\"response.completed\"}}\n").as_bytes()).unwrap(),
+            "итог"
+        );
     }
     #[test]
     fn require_completion() {

@@ -49,6 +49,10 @@ pub struct Card {
     pub request: Request,
     pub ready: usize,
     pub finished: bool,
+    pub error: Option<String>,
+    pub half: Option<usize>,
+    remaining: usize,
+    recovery: bool,
 }
 impl Card {
     pub fn status(&self) -> String {
@@ -59,31 +63,42 @@ impl Card {
         if self.ready == total {
             "Осталась сводка".into()
         } else {
-            format!("На паузе · {} из {total}", self.ready)
+            let mut status = format!("На паузе · {} из {total}", self.ready);
+            if let Some(i) = self.half {
+                status.push_str(&format!("\nЧасть {i} · готово ½"));
+            }
+            status
         }
     }
     pub fn details(&self) -> String {
         let r = &self.request;
         let left = r.size.parts - self.ready;
         let mut text = format!(
-            "{}\n{} строк · {} · {}\n\n{}",
+            "{}\n{} строк · {} · {}",
             r.title,
             r.size.rows,
             r.model,
-            self.status(),
-            r.question
+            self.status()
         );
         if !self.finished {
-            let send = if left == 0 {
-                "Все части уже готовы. В OpenAI уйдут вопрос, статистика и сводки.".into()
-            } else {
-                format!("В OpenAI уйдут вопрос и оставшиеся части ({left}), затем сводки. Незавершённая часть может уйти повторно.")
-            };
+            if let Some(reason) = &self.error {
+                text.push_str(&format!("\n\n{reason}"));
+            }
             text.push_str(&format!(
-                "\n\n{send}\nМинимум обращений к модели — {}. Используется лимит подписки.",
-                r.size.requests() - self.ready
+                "\n\nМинимум обращений к модели — {}. Используется лимит подписки.",
+                self.remaining
             ));
+            if self.recovery {
+                text.push_str(" Запросы пойдут по одному. Части больше 48 КиБ разделю пополам.");
+            }
+            if left == 0 {
+                text.push_str("\n\nВ OpenAI уйдут вопрос, статистика и сводки.");
+            } else {
+                text.push_str(&format!("\n\nВ OpenAI уйдут вопрос и оставшиеся части ({left}). Незавершённый фрагмент может уйти повторно."));
+            }
         }
+        text.push_str("\n\n");
+        text.push_str(&r.question);
         text
     }
 }
@@ -178,7 +193,41 @@ impl Vault {
             } else {
                 order.completed()?
             };
+            let mut half = None;
+            let recovery = !finished && order.needs_recovery(ready)?;
+            let mut remaining = order.request.size.requests().saturating_sub(ready);
+            if recovery {
+                remaining = 1; // final answer
+                for i in 1..=order.request.size.parts {
+                    if order.has(&format!("map-{i}"))? {
+                        continue;
+                    }
+                    let path = order.dir().join(format!("input-{i}"));
+                    // Nonce and authentication tag add 28 bytes.
+                    let bytes = fs::metadata(path)
+                        .map(|m| m.len().saturating_sub(28))
+                        .unwrap_or(0);
+                    if bytes > crate::full_analysis::SPLIT_AT as u64 {
+                        let first = order.has(&format!("half-v1-{i}-1"))?;
+                        let second = order.has(&format!("half-v1-{i}-2"))?;
+                        if first && !second {
+                            half = Some(i);
+                        }
+                        remaining += usize::from(!first) + usize::from(!second);
+                    } else {
+                        remaining += 1;
+                    }
+                }
+            }
             cards.push(Card {
+                recovery,
+                remaining,
+                error: if !finished && order.has("error")? {
+                    order.read("error").ok().filter(|s| !s.is_empty())
+                } else {
+                    None
+                },
+                half,
                 id,
                 request: order.request,
                 ready,
@@ -232,6 +281,12 @@ impl Order<'_> {
     }
     pub fn read(&self, name: &str) -> R<String> {
         self.vault.read(self.id, name)
+    }
+    // 0.8.14 snapshots did not record a stop reason. Recover zero-progress
+    // jobs too, but keep the fast path after an ordinary pause with progress.
+    pub fn needs_recovery(&self, ready: usize) -> R<bool> {
+        let parts = self.request.size.parts;
+        Ok(parts > 1 && ready < parts && (ready == 0 || self.has("error")?))
     }
     pub fn completed(&self) -> R<usize> {
         let mut n = 0;
@@ -294,6 +349,7 @@ mod tests {
                 let o = v.create(request(), fill).unwrap();
                 let r = execute(
                     &o,
+                    false,
                     &stop,
                     |_| {},
                     |_, input| {
@@ -316,6 +372,7 @@ mod tests {
             assert_eq!(
                 execute(
                     &o,
+                    false,
                     &stop,
                     |_| {},
                     |stage, input| {
@@ -338,6 +395,7 @@ mod tests {
             assert_eq!(o.completed(), Ok(2));
             let answer = execute(
                 &o,
+                false,
                 &stop,
                 |_| {},
                 |stage, _| {
@@ -348,11 +406,80 @@ mod tests {
             .unwrap();
             assert!(v.list().unwrap()[0].finished);
             assert!(!o.has("input-2").unwrap());
-            assert_eq!(execute(&o, &stop, |_| {}, |_, _| panic!()).unwrap(), answer);
+            assert_eq!(
+                execute(&o, false, &stop, |_| {}, |_, _| panic!()).unwrap(),
+                answer
+            );
             v.delete(id).unwrap();
             assert!(v.list().unwrap().is_empty());
             fs::remove_dir_all(root).unwrap();
         }
+    }
+    #[test]
+    fn resume_preserves_half_and_skips_completed_parts() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let v = Vault::open(&root, &[7; 32]).unwrap();
+        let stop = AtomicBool::new(false);
+        let o = v
+            .create(request(), |o| {
+                fill(o)?;
+                o.write(
+                    "input-1",
+                    &format!("{}\n{}\n", "a".repeat(31000), "b".repeat(31000)),
+                )?;
+                o.write("map-2", "done")
+            })
+            .unwrap();
+        assert_eq!(v.list().unwrap()[0].remaining, 2);
+        o.write("error", "offline").unwrap();
+        assert_eq!(v.list().unwrap()[0].remaining, 3);
+        assert_eq!(
+            execute(
+                &o,
+                true,
+                &stop,
+                |_| {},
+                |_, input| {
+                    if input.starts_with('a') {
+                        Ok("first".into())
+                    } else {
+                        Err("offline")
+                    }
+                }
+            ),
+            Err("offline")
+        );
+        o.write("error", "offline").unwrap();
+        let reopened = Vault::open(&root, &[7; 32]).unwrap();
+        let card = reopened.list().unwrap().pop().unwrap();
+        assert_eq!(card.remaining, 2);
+        assert_eq!(card.ready, 1);
+        assert_eq!(card.half, Some(1));
+        assert!(card.details().contains("offline"));
+        let order = reopened.get(card.id).unwrap();
+        let answer = execute(
+            &order,
+            true,
+            &stop,
+            |_| {},
+            |stage, input| {
+                if is_answer(stage) {
+                    let value: serde_json::Value = serde_json::from_str(input).unwrap();
+                    assert_eq!(
+                        value["summaries"],
+                        serde_json::json!(["first\nsecond", "done"])
+                    );
+                    return Ok("answer".into());
+                }
+                assert!(input.starts_with('b'));
+                Ok("second".into())
+            },
+        )
+        .unwrap();
+        assert!(answer.ends_with("answer"));
+        assert!(!order.has("half-v1-1-1").unwrap());
+        assert!(!order.has("error").unwrap());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn bad_snapshot_cannot_be_read_or_published() {
@@ -380,6 +507,7 @@ mod tests {
         let barrier = std::sync::Barrier::new(2);
         assert!(execute(
             &o,
+            false,
             &stop,
             |_| {},
             |_, s| {
@@ -393,6 +521,7 @@ mod tests {
         stop.store(false, Ordering::Release);
         assert!(execute(
             &o,
+            false,
             &stop,
             |_| {},
             |stage, _| {

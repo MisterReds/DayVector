@@ -578,10 +578,14 @@ impl Assistant {
                         save(&mut env, &path, &profile)?;
                     }
                     if let Some(order)=order {
-                        return profile
+                        let recovery=matches!(cmd,Command::Resume(_)) && order.needs_recovery(order.completed()?)?;
+                        // Empty marker preserves fragment boundaries across a process restart.
+                        if recovery {order.write("error","")?;}
+                        let analysis = profile
                             .analyze_all(
                                 &http,
                                 &order,
+                                recovery,
                                 &stop,
                                 |msg| {
                                     if let (Some(t), Update::Status(stage)) = (&ticket, &msg) {
@@ -591,6 +595,12 @@ impl Assistant {
                                 },
                             )
                             .map(Outcome::Answer);
+                        if let Err(reason) = &analysis {
+                            if !stop.load(Ordering::Acquire) {
+                                let _ = order.write("error", reason);
+                            }
+                        }
+                        return analysis;
                     }
                     if cmd == Command::Send {
                         return Ok(Outcome::Answer(profile.ask(
@@ -1207,7 +1217,7 @@ impl Ui {
                         Ok(())
                     })?;
                 }
-                ("Поручения",if s.orders.is_empty(){"Здесь появятся разборы SQLite. Прикрепи базу или ZIP и нажми «Разобрать всё»."}else{"Открой результат или продолжи разбор с сохранённого места."})
+                ("Поручения",if s.orders.is_empty(){"Здесь появятся разборы SQLite. Прикрепи базу или ZIP и нажми «Разобрать всё»."}else{"Нажми на поручение, чтобы продолжить разбор или открыть результат."})
             }
             Panel::Detail(i)=>{
                 let card=&s.orders[i];
