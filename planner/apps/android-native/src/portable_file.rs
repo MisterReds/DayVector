@@ -286,6 +286,25 @@ pub(super) fn save_json(
     name: &str,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<()> {
+    save_download(env, resolver, name, JSON, write)
+}
+pub(super) fn save_text(
+    env: &mut JNIEnv<'_>,
+    resolver: &JObject<'_>,
+    name: &str,
+    text: &str,
+) -> Result<()> {
+    save_download(env, resolver, name, "text/plain", |f| {
+        Ok(f.write_all(text.as_bytes())?)
+    })
+}
+pub(super) fn save_download(
+    env: &mut JNIEnv<'_>,
+    resolver: &JObject<'_>,
+    name: &str,
+    mime: &str,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
     let volume = env.new_string("external_primary")?;
     let downloads = env
         .call_static_method(
@@ -297,7 +316,7 @@ pub(super) fn save_json(
         .l()?;
     let props = env.new_object("android/content/ContentValues", "()V", &[])?;
     string_value(env, &props, "_display_name", name)?;
-    string_value(env, &props, "mime_type", JSON)?;
+    string_value(env, &props, "mime_type", mime)?;
     string_value(env, &props, "relative_path", "Download/DayVector/")?;
     pending(env, &props, true)?;
     let uri = env

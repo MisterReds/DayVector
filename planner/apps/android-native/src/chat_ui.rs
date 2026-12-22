@@ -9,6 +9,7 @@ use crate::{
     reply,
 };
 use uuid::Uuid;
+const OVERVIEW_DEFAULT:&str="Объясни структуру базы, основные количества, состояния и пропуски. Отдели точные данные от предположений.";
 const FULL_DEFAULT:&str="Проанализируй все доступные таблицы. Опиши содержание, связи и иерархию, историю изменений, удалённые и завершённые записи, пропуски и важные выводы.";
 use super::{super::sync_credentials::Sealed, *};
 use crate::chat::{self, Pending, Profile};
@@ -40,6 +41,8 @@ pub(super) enum Command {
     External,
     Files,
     Contents,
+    Overview,
+    SaveText,
     Estimate,
     Analyze,
     Orders,
@@ -48,7 +51,9 @@ pub(super) enum Command {
     ReadOrder(usize, Uuid),
     Forget,
     DeleteOrder(Uuid),
-    ExportSql,
+    ExportMenu,
+    ExportJson,
+    ExportTxt,
     Unfile,
     Reject,
     Login,
@@ -448,14 +453,19 @@ impl Assistant {
         let model = self.catalog.current().map(|m| m.0.clone());
         let history = context(&self.history);
         let file = self.draft.file.clone();
-        let prepared = if cmd == Command::Analyze {
+        let prepared = if cmd == Command::SaveText {
+            self.prepared.clone()
+        } else if cmd == Command::Analyze {
             self.prepared.take()
         } else {
             None
         };
-        let resolver = if cmd == Command::ExportSql {
+        let resolver = if matches!(
+            cmd,
+            Command::ExportJson | Command::ExportTxt | Command::SaveText
+        ) {
             if !portable_file::export_supported(env).unwrap_or(false) {
-                return Err("Сохранение JSON доступно с Android 10.");
+                return Err("Сохранение файлов доступно с Android 10.");
             }
             let obj = portable_file::resolver(env, a).map_err(|_| STORAGE)?;
             Some(env.new_global_ref(obj).map_err(|_| STORAGE)?)
@@ -481,28 +491,39 @@ impl Assistant {
                 let mut owner = None;
                 let receipt = path.with_file_name(reply::FILE);
                 let result = (|| -> R<Outcome> {
-                    if matches!(cmd, Command::Estimate | Command::ExportSql) {
+                    if cmd==Command::SaveText {
+                        let report=prepared.as_ref().and_then(|p|p.overview.as_deref()).ok_or("Сначала открой обзор базы.")?;
+                        let mut env=vm.attach_current_thread().map_err(|_|STORAGE)?;
+                        let name=format!("overview-{}.txt",&uuid::Uuid::new_v4().simple().to_string()[..12]);
+                        portable_file::save_text(&mut env,resolver.as_ref().ok_or(STORAGE)?.as_obj(),&name,report)
+                            .map_err(|_|"Не удалось сохранить TXT. Проверь свободное место.")?;
+                        return Ok(Outcome::Saved(format!("Сохранено в Загрузки/DayVector/{name}")));
+                    }
+                    if matches!(cmd, Command::Estimate | Command::ExportJson | Command::ExportTxt | Command::Overview) {
                         let doc = file.as_deref().ok_or("Выбери базу.")?;
                         let tables = doc.tables().collect::<Vec<_>>();
+                        if cmd == Command::Overview {
+                            let wal=doc.archive.as_ref().is_some_and(|a|a.wal);
+                            return full_analysis::overview(&tables,wal,&stop).map(Outcome::Estimate);
+                        }
                         if cmd == Command::Estimate {
                             return full_analysis::estimate(&tables, &stop).map(Outcome::Estimate);
                         }
                         let resolver = resolver.as_ref().ok_or(STORAGE)?;
                         let mut env = vm.attach_current_thread().map_err(|_| STORAGE)?;
+                        let txt=cmd==Command::ExportTxt;
+                        let (ext,mime)=if txt {("txt","text/plain")}else{("json","application/json")};
                         let name = format!(
-                            "tables-{}.json",
+                            "tables-{}.{ext}",
                             &uuid::Uuid::new_v4().simple().to_string()[..12]
                         );
                         let wal = doc.archive.as_ref().is_some_and(|a| a.wal);
                         let mut n = 0;
                         let mut failure = "Файл не сохранён. Проверь свободное место.";
-                        portable_file::save_json(&mut env, resolver.as_obj(), &name, |file| {
-                            n = planner_local_store::sqlite_preview::export_json(
-                                std::io::BufWriter::new(file),
-                                &tables,
-                                wal,
-                                &stop,
-                            )
+                        portable_file::save_download(&mut env, resolver.as_obj(), &name,mime, |file| {
+                            let writer=std::io::BufWriter::new(file);
+                            n = if txt { full_analysis::export_text(writer,&tables,wal,&stop) }
+                            else {planner_local_store::sqlite_preview::export_json(writer,&tables,wal,&stop)}
                             .map_err(|e| {
                                 failure = e;
                                 e
@@ -550,7 +571,8 @@ impl Assistant {
                         }else{
                             let doc=file.as_deref().ok_or("Выбери базу.")?;
                             let prepared=prepared.as_deref().ok_or("Повтори проверку базы.")?;
-                            let req=Request::new(doc.label.clone(),question.clone(),model.clone().ok_or("Выбери модель.")?,prepared.size,doc.archive.as_ref().is_some_and(|a|a.wal));
+                            let title=if prepared.overview.is_some(){format!("Обзор · {}",doc.label)}else{doc.label.clone()};
+                            let req=Request::new(title,question.clone(),model.clone().ok_or("Выбери модель.")?,prepared.size,doc.archive.as_ref().is_some_and(|a|a.wal));
                             let tables=doc.tables().collect::<Vec<_>>();
                             vault.create(req,|o|full_analysis::stage(&tables,prepared,o,&stop))?
                         })
@@ -654,12 +676,14 @@ impl Assistant {
             {
                 "Проверяю данные в SQLite…"
             }
+            Command::Overview => "Считаю строки на телефоне…",
+            Command::SaveText => "Сохраняю TXT…",
             Command::Estimate => "Проверяю число строк и объём…",
             Command::Analyze => "Сохраняю части для продолжения…",
             Command::Resume(_) => "Продолжаю разбор…",
             Command::Orders | Command::ReadOrder(..) => "Открываю поручения…",
             Command::DeleteOrder(_) => "Удаляю поручение…",
-            Command::ExportSql => "Сохраняю таблицы…",
+            Command::ExportJson | Command::ExportTxt => "Сохраняю таблицы…",
             Command::Send => "",
             Command::Logout => "Завершаю сеанс…",
             _ => "Обновляю список моделей…",
@@ -819,6 +843,14 @@ impl Views {
         let action = match self.panel {
             Panel::Detail(i) if !s.orders[i].finished && !busy => "Продолжить",
             Panel::ConfirmDelete(_) if !busy => "Удалить",
+            Panel::ConfirmAnalysis if busy => "",
+            Panel::ConfirmAnalysis if s.prepared.as_ref().is_some_and(|p| p.overview.is_some()) => {
+                if ready {
+                    "Объяснить с ИИ · 1 запрос"
+                } else {
+                    ""
+                }
+            }
             Panel::ConfirmAnalysis => "Отправить все части",
             Panel::Feed
                 if s.job
@@ -827,11 +859,14 @@ impl Views {
             {
                 "Пауза"
             }
-            Panel::ConfirmExport => "Сохранить в Загрузки",
+            Panel::ConfirmExport => "Сохранить строки в TXT",
             Panel::Feed
-                if s.job
-                    .as_ref()
-                    .is_some_and(|j| matches!(j.command, Estimate | Analyze | ExportSql)) =>
+                if s.job.as_ref().is_some_and(|j| {
+                    matches!(
+                        j.command,
+                        Overview | Estimate | Analyze | ExportJson | ExportTxt
+                    )
+                }) =>
             {
                 "Остановить"
             }
@@ -854,6 +889,16 @@ impl Views {
             (
                 "chat_forget_order",
                 matches!(self.panel, Panel::Detail(_)) && !busy,
+            ),
+            (
+                "chat_save_txt",
+                self.panel == Panel::ConfirmAnalysis
+                    && !busy
+                    && s.prepared.as_ref().is_some_and(|p| p.overview.is_some()),
+            ),
+            (
+                "chat_full_json",
+                self.panel == Panel::ConfirmExport && !busy,
             ),
             ("chat_reject", self.panel == Panel::Review),
             (
@@ -997,7 +1042,7 @@ impl Views {
             root,
             "chat_intro",
             if s.active && archive.is_some_and(|a| a.database) {
-                "Задай вопрос. Агент сам найдёт нужные таблицы и строки."
+                "Для быстрой сводки нажми «Обзор». Или задай вопрос по базе."
             } else if s.active && archive.is_some() {
                 "Открой «Состав», чтобы выбрать данные для OpenAI."
             } else if s.active && with_file {
@@ -1129,9 +1174,12 @@ impl Ui {
             ("voice_done", VoiceDone),
             ("chat_forget_voice", ForgetVoice),
             ("chat_analyze", Estimate),
+            ("chat_overview", Overview),
+            ("chat_save_txt", SaveText),
             ("chat_orders", Orders),
             ("chat_forget_order", Forget),
-            ("chat_export", ExportSql),
+            ("chat_export", ExportMenu),
+            ("chat_full_json", ExportJson),
             ("chat_contents", Contents),
             ("chat_unfile", Unfile),
             ("chat_reject", Reject),
@@ -1217,7 +1265,7 @@ impl Ui {
                         Ok(())
                     })?;
                 }
-                ("Поручения",if s.orders.is_empty(){"Здесь появятся разборы SQLite. Прикрепи базу или ZIP и нажми «Разобрать всё»."}else{"Нажми на поручение, чтобы продолжить разбор или открыть результат."})
+                ("Поручения",if s.orders.is_empty(){"Здесь появятся разборы SQLite. Прикрепи базу или ZIP и выбери «Обзор» или «Все строки»."}else{"Нажми на поручение, чтобы продолжить разбор или открыть результат."})
             }
             Panel::Detail(i)=>{
                 let card=&s.orders[i];
@@ -1231,13 +1279,21 @@ impl Ui {
             }
             Panel::ConfirmExport=>{
                 let count=s.draft.file.as_ref().map_or(0,|d|d.tables().count());
-                info=format!("Доступно таблиц {count}. Все строки и обычные столбцы, включая двоичные данные и скрытые от ИИ поля, будут сохранены без шифрования в Загрузки/DayVector. Файл может содержать пароли, токены и личные данные. Не передавай его посторонним. В OpenAI ничего не отправляется.");
+                info=format!("Доступно таблиц {count}. Файл останется в Загрузки/DayVector без шифрования. В OpenAI ничего не отправляется.\n\nTXT для чтения и поиска\nВсе строки доступных таблиц. Скрытые поля и двоичные данные исключены.\n\nJSON для переноса данных\nВсе обычные столбцы, включая двоичные данные и скрытые поля. Могут быть пароли, токены и личные данные.");
                 if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
-                ("Сохранить JSON?",info.as_str())
+                ("Сохранить в файл",info.as_str())
+            }
+            Panel::ConfirmAnalysis if s.prepared.as_ref().is_some_and(|p|p.overview.is_some())=>{
+                let report=s.prepared.as_ref().and_then(|p|p.overview.as_deref()).unwrap_or_default();
+                let question=if s.draft.text.trim().is_empty(){OVERVIEW_DEFAULT}else{s.draft.text.trim()};
+                info=format!("Готово на телефоне. В OpenAI уйдут только этот отчёт и вопрос, если нажмёшь «Объяснить с ИИ». TXT сохраняется без шифрования в Загрузки/DayVector.\n\n{report}");
+                if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
+                info.push_str(&format!("\n\nВопрос к ИИ\n{question}"));
+                ("Обзор базы",info.as_str())
             }
             Panel::ConfirmAnalysis=>{
                 let size=s.prepared.as_ref().map(|p|p.size).unwrap_or_default();
-                info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nМинимум обращений к модели — {}. Это расходует лимит подписки. Чат можно свернуть. Для продолжения сохраним вопрос и части на телефоне в зашифрованном виде. После разбора останутся вопрос и итог до удаления поручения или выхода из аккаунта. Для каждой строки в файле выбери «Сохранить JSON».",size.rows,size.parts,size.bytes.div_ceil(1024),size.requests());
+                info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nМинимум обращений к модели — {}. Это расходует лимит подписки. Чат можно свернуть. Для продолжения сохраним вопрос и части на телефоне в зашифрованном виде. После разбора останутся вопрос и итог до удаления поручения или выхода из аккаунта. Для каждой строки в файле выбери «В файл».",size.rows,size.parts,size.bytes.div_ceil(1024),size.requests());
                 if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
                 ("Разобрать все строки?",info.as_str())
             }
@@ -1388,7 +1444,12 @@ impl Ui {
             return self.pop_page(env, a, store);
         }
         if let Some(job) = &s.job {
-            if c == Action && matches!(job.command, Estimate | Analyze | Resume(_) | ExportSql) {
+            if c == Action
+                && matches!(
+                    job.command,
+                    Overview | Estimate | Analyze | Resume(_) | ExportJson | ExportTxt
+                )
+            {
                 job.cancel.store(true, Ordering::Release);
                 s.status = "Завершаю текущие запросы…".into();
             }
@@ -1431,12 +1492,21 @@ impl Ui {
                     }
                 }
             }
-            Estimate => {
+            SaveText => {
+                s.begin(env, a, path, SaveText, String::new());
+            }
+            Overview | Estimate => {
                 dawn::hide_keyboard(env, a)?;
                 s.prepared = None;
-                s.begin(env, a, path, Estimate, String::new());
+                s.begin(env, a, path, c, String::new());
             }
-            ExportSql => return self.panel(env, a, store, Panel::ConfirmExport),
+            ExportTxt | ExportJson => {
+                if v.panel == Panel::ConfirmExport {
+                    s.begin(env, a, path, c, String::new());
+                    return self.panel(env, a, store, Panel::Feed);
+                }
+            }
+            ExportMenu => return self.panel(env, a, store, Panel::ConfirmExport),
             Analyze => {}
             Contents => return self.panel(env, a, store, Panel::Archive),
             Unfile => {
@@ -1493,15 +1563,21 @@ impl Ui {
                         s.begin(env, a, path, DeleteOrder(s.orders[i].id), String::new());
                     }
                     Panel::ConfirmExport => {
-                        s.begin(env, a, path, ExportSql, String::new());
+                        s.begin(env, a, path, ExportTxt, String::new());
                     }
                     Panel::ConfirmAnalysis => {
                         let mut question = s.draft.text.trim().to_string();
                         if question.is_empty() {
-                            question = FULL_DEFAULT.into();
+                            question = if s.prepared.as_ref().is_some_and(|p| p.overview.is_some())
+                            {
+                                OVERVIEW_DEFAULT
+                            } else {
+                                FULL_DEFAULT
+                            }
+                            .into();
                         }
                         if question.len() > 16000 {
-                            s.status = "Сократи вопрос до 16 КБ для полного анализа.".into();
+                            s.status = "Сократи вопрос до 16 КБ.".into();
                         } else if s.begin(env, a, path, Analyze, question.clone()) {
                             s.proposal = None;
                             s.pending = Some(Draft {
@@ -1736,7 +1812,7 @@ impl Ui {
                     });
                     if let Some(db) = file.archive.as_ref().filter(|b| b.database) {
                         s.status = if db.skipped.is_empty() {
-                            "OpenAI получит структуру базы и результаты запросов.".into()
+                            "«Обзор» и «В файл» работают на телефоне. Вопросы отправляются в OpenAI.".into()
                         } else {
                             format!(
                                 "OpenAI получит структуру и результаты запросов. {}",
