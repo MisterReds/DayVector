@@ -105,7 +105,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     assert len(set(names))==len(names)
     assert names.count('classes.dex') == 1
     # Only the audited Rust-generated Activity is permitted.
-    assert hashlib.sha256(apk.read('classes.dex')).hexdigest() == 'cbc4b31f9d760b879f88397d5a103c32d8af0c6a81605c53d405997fbec0777a'
+    assert hashlib.sha256(apk.read('classes.dex')).hexdigest() == '4a53a673538c25cbe041973b3cf2aa71c8fcad04466ea3b1daaee596a9e8c3ef'
     for name in names:
         if name == 'classes.dex':
             continue
@@ -126,7 +126,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
             if re.search(rb'http://127[.]0[.]0[.]1:[0-9]+/(?:api/accounts|v1)', b):
                 raise SystemExit('Test service found in release candidate.')
         assert not re.search(rb'(?:dex\n|cdex)[0-9]{3}\0|android[/\.]webkit[/\.]WebView',b),name
-    print('Verified native ABI, one pinned Activity DEX and no WebView signature.')
+    print('Verified native ABI, one pinned Activity and Service DEX and no WebView signature.')
 PY
 mkdir -p "$(dirname "$out")"
 (set -C; cat "$apk" > "$out")

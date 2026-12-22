@@ -2,8 +2,9 @@
 mod plan_ui;
 #[path = "voice_ui.rs"]
 mod voice_ui;
-use super::super::{chat_file, portable_file};
+use super::super::{background, chat_file, portable_file};
 use crate::full_analysis::{self, Prepared, Update};
+use crate::reply;
 const FULL_DEFAULT:&str="Проанализируй все доступные таблицы. Опиши содержание, связи и иерархию, историю изменений, удалённые и завершённые записи, пропуски и важные выводы.";
 use super::{super::sync_credentials::Sealed, *};
 use crate::chat::{self, Pending, Profile};
@@ -161,6 +162,7 @@ pub(super) struct Assistant {
     booting: Option<Rc<Receiver<R<Boot>>>>,
     active: bool,
     loaded: bool,
+    recover: bool,
 }
 fn save(env: &mut JNIEnv, path: &Path, p: &Profile) -> R<()> {
     let data = Zeroizing::new(serde_json::to_vec(p).map_err(|_| STORAGE)?);
@@ -172,18 +174,57 @@ fn load(env: &mut JNIEnv, path: &Path) -> R<Profile> {
         None => Ok(Profile::default()),
     }
 }
+// NativeActivity callbacks all run on the main looper. Move the channels and
+// draft across recreation without retaining Views, picker grants or Activity.
+thread_local! {
+    static PARKED: std::cell::RefCell<Option<Assistant>> = const { std::cell::RefCell::new(None) };
+}
+impl Ui {
+    pub(in crate::android) fn park_chat(&mut self) {
+        if self.chat.pending.is_some() {
+            let mut chat = std::mem::take(&mut self.chat);
+            chat.voice = Default::default();
+            chat.selection = None;
+            chat.reader = None;
+            PARKED.with(|slot| slot.replace(Some(chat)));
+        }
+    }
+    pub(in crate::android) fn reconnect_chat(&mut self) -> Page {
+        let page = self.start_page();
+        if let Some(chat) = PARKED.with(|slot| slot.take()) {
+            self.chat = chat;
+        } else if self.private_dir.join(reply::FILE).is_file() && !background::running() {
+            self.chat.recover = true;
+        } else {
+            return page;
+        }
+        self.history.push(page);
+        Page::Chat
+    }
+}
 enum Boot {
+    Reply(String),
     Local(Option<ModelList>),
     Fresh(String, Vec<(String, String)>),
 }
 
-fn restore(env: &mut JNIEnv, path: &Path, tx: &mpsc::Sender<R<Boot>>) -> R<()> {
+fn restore(env: &mut JNIEnv, path: &Path, recover: bool, tx: &mpsc::Sender<R<Boot>>) -> R<()> {
     // Serialize access to refresh tokens. The network catalog request
     // does not hold the session lock or block an outgoing chat request.
     let guard = ACCESS.lock().map_err(|_| STORAGE)?;
     let mut profile = load(env, path)?;
     if !profile.active() {
         return Ok(());
+    }
+    if recover {
+        let saved = path.with_file_name(reply::FILE);
+        if let Ok(Some(record)) = Sealed::read_chat(env, &saved) {
+            if let Some(answer) = reply::decode(profile.owner(), &record) {
+                let _ = tx.send(Ok(Boot::Reply(answer.into())));
+            }
+        } else {
+            let _ = env.exception_clear();
+        }
     }
     let cached = match Sealed::read_chat(env, &path.with_file_name("assistant-models.sealed")) {
         Ok(Some(value)) => ModelList::decode(&value, profile.owner()),
@@ -222,13 +263,14 @@ impl Assistant {
             return;
         };
         let (tx, rx) = mpsc::channel();
+        let recover = self.recover;
         let result = std::thread::Builder::new()
             .name("assistant-startup".into())
             .spawn(move || {
                 let outcome = vm
                     .attach_current_thread()
                     .map_err(|_| STORAGE)
-                    .and_then(|mut env| restore(&mut env, &path, &tx));
+                    .and_then(|mut env| restore(&mut env, &path, recover, &tx));
                 if let Err(msg) = outcome {
                     let _ = tx.send(Err(msg));
                 }
@@ -265,6 +307,13 @@ impl Assistant {
                 Err(TryRecvError::Disconnected) => {
                     self.booting = None;
                     return true;
+                }
+                Ok(Ok(Boot::Reply(answer))) => {
+                    self.history.push(Turn {
+                        caption: String::new(),
+                        question: "Предыдущий запрос".into(),
+                        answer,
+                    });
                 }
                 Ok(Ok(Boot::Local(cached))) => {
                     self.active = true;
@@ -366,11 +415,19 @@ impl Assistant {
         } else {
             None
         };
+        let ticket = if matches!(cmd, Command::Send | Command::Analyze) {
+            Some(background::Ticket::begin(env,a,&path,cancel.clone(),cmd==Command::Analyze)
+                .map_err(|_|"Не удалось запустить фоновую обработку. Проверь, завершён ли предыдущий запрос.")?)
+        } else {
+            None
+        };
         let (progress, deltas) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("dayvector-chat".into())
             .spawn(move || {
+                let mut owner = None;
+                let receipt = path.with_file_name(reply::FILE);
                 let result = (|| -> R<Outcome> {
                     if matches!(cmd, Command::Estimate | Command::ExportSql) {
                         let doc = file.as_deref().ok_or("Выбери базу.")?;
@@ -414,6 +471,7 @@ impl Assistant {
                     if cmd == Command::Logout {
                         let revoked = chat::http().and_then(|http| profile.revoke(&http)).is_ok();
                         profile.clear();
+                        let _ = std::fs::remove_file(&receipt);
                         save(&mut env, &path, &profile)?;
                         let _ =
                             std::fs::remove_file(path.with_file_name("assistant-models.sealed"));
@@ -430,6 +488,13 @@ impl Assistant {
                     } else if profile.refresh(&http)? {
                         save(&mut env, &path, &profile)?;
                     }
+                    if ticket.is_some() {
+                        owner = Some(profile.owner().to_owned());
+                        let marker = reply::encode(profile.owner(), None);
+                        if Sealed::save_chat(&mut env, &receipt, marker.as_bytes()).is_err() {
+                            let _ = env.exception_clear();
+                        }
+                    }
                     if cmd == Command::Analyze {
                         return profile
                             .analyze_all(
@@ -440,6 +505,9 @@ impl Assistant {
                                 prepared.as_deref().ok_or("Повтори проверку базы.")?,
                                 &stop,
                                 |msg| {
+                                    if let (Some(t), Update::Status(stage)) = (&ticket, &msg) {
+                                        t.stage(stage);
+                                    }
                                     let _ = progress.send(msg);
                                 },
                             )
@@ -462,6 +530,20 @@ impl Assistant {
                         profile.models(&http)?,
                     ))
                 })();
+                if let Some(ticket) = ticket {
+                    if let (Some(owner), Ok(Outcome::Answer(answer))) = (owner, &result) {
+                        let record = Zeroizing::new(reply::encode(&owner, Some(answer)));
+                        if let Ok(mut env) = vm.attach_current_thread() {
+                            if Sealed::save_chat(&mut env, &receipt, record.as_bytes()).is_err() {
+                                let _ = env.exception_clear();
+                                let _ = std::fs::remove_file(&receipt);
+                            }
+                        }
+                    } else {
+                        let _ = std::fs::remove_file(&receipt);
+                    }
+                    ticket.complete(result.is_ok());
+                }
                 let _ = tx.send(result);
             })
             .map_err(|_| "Не удалось запустить запрос.")?;
@@ -811,7 +893,7 @@ impl Views {
             } else if s.active && with_file {
                 "При отправке OpenAI получит весь файл, включая метаданные."
             } else if s.active {
-                "Задай вопрос или прикрепи файл кнопкой «+»."
+                "Читаю вложения и предлагаю задачи и переносы. Изменения подтверждаешь ты."
             } else {
                 "Обсуди день с ChatGPT. Планы и заметки отправляются только по твоему выбору."
             },
@@ -1018,7 +1100,7 @@ impl Ui {
             }
             Panel::ConfirmAnalysis=>{
                 let size=s.prepared.as_ref().map(|p|p.size).unwrap_or_default();
-                info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nМинимум обращений к модели — {}. Это расходует лимит подписки. Держи чат открытым. Получишь сводку. Для каждой строки в файле выбери «Сохранить JSON».",size.rows,size.parts,size.bytes.div_ceil(1024),size.requests());
+                info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nМинимум обращений к модели — {}. Это расходует лимит подписки. Чат можно свернуть. Получишь сводку. Для каждой строки в файле выбери «Сохранить JSON».",size.rows,size.parts,size.bytes.div_ceil(1024),size.requests());
                 if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
                 ("Разобрать все строки?",info.as_str())
             }
@@ -1401,7 +1483,28 @@ impl Ui {
         v.render(env, a, s)
     }
     pub(super) fn poll_chat(&mut self, env: &mut JNIEnv, a: &JObject, store: &Store) -> Result<()> {
+        if background::requested()
+            && self.chat.pending.is_some()
+            && self.chat_views.is_none()
+            && self.card.is_none()
+            && self.note.is_none()
+            && self.picker.is_none()
+        {
+            self.push_page(env, a, store, Page::Chat)?;
+        }
+        if self.chat.pending.is_some() && self.chat_views.is_none() {
+            // Keep the result unread until its chat is actually visible.
+            return Ok(());
+        }
         if self.chat.poll_boot(env, &self.private_dir) {
+            if self.chat.recover && !self.chat.history.is_empty() {
+                if let Some(v) = self.chat_views.as_mut() {
+                    v.messages(env, a, &self.chat)?;
+                    self.chat.recover = false;
+                    let _ = std::fs::remove_file(self.private_dir.join(reply::FILE));
+                    background::dismiss(env, a);
+                }
+            }
             if self
                 .chat_views
                 .as_ref()
@@ -1517,6 +1620,10 @@ impl Ui {
             Ok(r) => r,
         };
         let cmd = job.command;
+        if matches!(cmd, Command::Send | Command::Analyze) {
+            background::dismiss(env, a);
+            let _ = std::fs::remove_file(self.private_dir.join(reply::FILE));
+        }
         s.job = None;
         s.status.clear();
         if let Some(v) = views {
@@ -1573,6 +1680,7 @@ impl Ui {
                 }
             }
             Ok(Outcome::Logout(revoked)) => {
+                PARKED.with(|slot| slot.take());
                 *s = Assistant::default();
                 s.loaded = true;
                 s.voice.dir = self.private_dir.join("whisper-tiny");

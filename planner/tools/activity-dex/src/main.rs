@@ -1,24 +1,35 @@
-//! Host-only writer for a fixed, single-class DEX 035 (Android 9+).
+//! Host-only writer for a fixed, two-class DEX 035 (Android 9+).
 //! Format: https://source.android.com/docs/core/runtime/dex-format
 //! No parser, input bytecode, source compiler or runtime code generation.
 use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
 
-const STRINGS: [&str; 8] = [
+const STRINGS: [&str; 19] = [
     "<init>",
     "I",
+    "ILII",
+    "LL",
     "Landroid/app/NativeActivity;",
+    "Landroid/app/Service;",
     "Landroid/content/Intent;",
+    "Landroid/os/IBinder;",
+    "Lorg/misterreds/dayvector/AssistantService;",
     "Lorg/misterreds/dayvector/DocumentActivity;",
     "V",
+    "VII",
     "VIIL",
+    "VL",
     "onActivityResult",
+    "onBind",
+    "onNewIntent",
+    "onStartCommand",
+    "onTimeout",
 ];
 const HEADER: u32 = 0x70;
-const TYPES: u32 = HEADER + 8 * 4;
-const PROTOS: u32 = TYPES + 5 * 4;
-const METHODS: u32 = PROTOS + 2 * 12;
-const CLASSES: u32 = METHODS + 3 * 8;
-const DATA: u32 = CLASSES + 32;
+const TYPES: u32 = HEADER + STRINGS.len() as u32 * 4;
+const PROTOS: u32 = TYPES + 8 * 4;
+const METHODS: u32 = PROTOS + 6 * 12;
+const CLASSES: u32 = METHODS + 9 * 8;
+const DATA: u32 = CLASSES + 2 * 32;
 
 #[derive(Default)]
 struct Dex(Vec<u8>);
@@ -63,44 +74,75 @@ fn generate() -> Vec<u8> {
         d.0.push(0);
     }
     d.align();
-    // Type indices: 0=int, 1=NativeActivity, 2=Intent, 3=DocumentActivity, 4=void.
+    // Types in order: int, NativeActivity, Service, Intent, IBinder,
+    // AssistantService, DocumentActivity, void.
     let params = d.pos();
-    d.words(&[3]);
-    d.shorts(&[0, 0, 2]);
-    d.align();
+    let mut lists = Vec::new();
+    for args in [&[3, 0, 0][..], &[3], &[0, 0], &[0, 0, 3]] {
+        lists.push(d.pos());
+        d.words(&[args.len() as u32]);
+        d.shorts(args);
+        d.align();
+    }
     let constructor = d.pos();
-    d.shorts(&[1, 1, 1, 0]); // registers, incoming, outgoing, try blocks
-    d.words(&[0, 4]); // no debug info, four 16-bit code units
-    d.shorts(&[0x1070, 0, 0, 0x000e]); // invoke-direct {v0}, NativeActivity.<init>(); return-void
-    let members = d.pos();
+    for parent in [1, 0] {
+        d.shorts(&[1, 1, 1, 0]);
+        d.words(&[0, 4]);
+        d.shorts(&[0x1070, parent, 0, 0x000e]); // invoke-direct super(); return-void
+    }
+    let service = d.pos();
+    // Method indices in each list are delta encoded. Overrides have no code items.
     for n in [
         0,
         0,
         1,
-        1, // no fields, one direct method, one virtual method
-        1,
-        0x10001,
-        constructor, // public constructor
+        3,
         2,
+        0x10001,
+        constructor,
+        3,
+        0x101,
+        0,
+        1,
+        0x101,
+        0,
+        1,
+        0x101,
+        0,
+    ] {
+        d.uleb(n);
+    }
+    let activity = d.pos();
+    for n in [
+        0,
+        0,
+        1,
+        2,
+        6,
+        0x10001,
+        constructor + 24,
+        7,
+        0x104,
+        0,
+        1,
         0x104,
         0,
     ] {
-        // protected native onActivityResult, no code item
         d.uleb(n);
     }
     d.align();
     let map = d.pos();
     let sections = [
         (0x0000, 1, 0),
-        (0x0001, 8, HEADER),
-        (0x0002, 5, TYPES),
-        (0x0003, 2, PROTOS),
-        (0x0005, 3, METHODS),
-        (0x0006, 1, CLASSES),
-        (0x2002, 8, strings),
-        (0x1001, 1, params),
-        (0x2001, 1, constructor),
-        (0x2000, 1, members),
+        (0x0001, STRINGS.len() as u32, HEADER),
+        (0x0002, 8, TYPES),
+        (0x0003, 6, PROTOS),
+        (0x0005, 9, METHODS),
+        (0x0006, 2, CLASSES),
+        (0x2002, STRINGS.len() as u32, strings),
+        (0x1001, 4, params),
+        (0x2001, 2, constructor),
+        (0x2000, 2, service),
         (0x1000, 1, map),
     ];
     d.words(&[sections.len() as u32]);
@@ -110,37 +152,36 @@ fn generate() -> Vec<u8> {
     let size = d.pos();
     let mut head = Dex(b"dex\n035\0".to_vec());
     head.0.resize(32, 0);
-    head.words(&[
-        size,
-        HEADER,
-        0x12345678,
-        0,
-        0,
-        map,
-        8,
-        HEADER,
-        5,
-        TYPES,
-        2,
-        PROTOS,
-        0,
-        0,
-        3,
-        METHODS,
-        1,
-        CLASSES,
-        size - DATA,
-        DATA,
-    ]);
+    head.words(&[size, HEADER, 0x12345678, 0, 0, map]);
+    for (kind, count, offset) in &sections[1..6] {
+        if *kind == 5 {
+            head.words(&[0, 0]);
+        } // field_ids
+        head.words(&[*count, *offset]);
+    }
+    head.words(&[size - DATA, DATA]);
     d.0[..HEADER as usize].copy_from_slice(&head.0);
     let mut ids = Dex::default();
-    ids.words(&[1, 2, 3, 4, 5]); // type_ids
-    ids.words(&[5, 4, 0, 6, 4, params]); // proto_ids
-    for (class, proto, name) in [(1, 0, 0), (3, 0, 0), (3, 1, 7)] {
+    ids.words(&[1, 4, 5, 6, 7, 8, 9, 10]);
+    ids.words(&[
+        2, 0, lists[0], 3, 4, lists[1], 10, 7, 0, 11, 7, lists[2], 12, 7, lists[3], 13, 7, lists[1],
+    ]);
+    for (class, proto, name) in [
+        (1, 2, 0),
+        (2, 2, 0),
+        (5, 2, 0),
+        (5, 1, 15),
+        (5, 0, 17),
+        (5, 3, 18),
+        (6, 2, 0),
+        (6, 4, 14),
+        (6, 5, 16),
+    ] {
         ids.shorts(&[class, proto]);
         ids.words(&[name]);
     }
-    ids.words(&[3, 0x11, 1, 0, u32::MAX, 0, members, 0]); // public final, extends NativeActivity
+    ids.words(&[5, 0x11, 2, 0, u32::MAX, 0, service, 0]);
+    ids.words(&[6, 0x11, 1, 0, u32::MAX, 0, activity, 0]);
     d.0[TYPES as usize..DATA as usize].copy_from_slice(&ids.0);
     // The DEX 035 file header mandates SHA-1 and Adler-32.
     let signature = digest(&SHA1_FOR_LEGACY_USE_ONLY, &d.0[32..]);
@@ -163,24 +204,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deterministic_single_activity() {
+    fn only_activity_and_service() {
         let dex = generate();
         assert!(STRINGS.windows(2).all(|s| s[0] < s[1]));
         assert_eq!(dex, generate());
-        assert_eq!(dex.len(), 572);
+        assert!(dex.len() < 1200);
         let read = |i: usize| u32::from_le_bytes(dex[i..i + 4].try_into().unwrap());
         assert_eq!(read(32), dex.len() as u32);
-        assert_eq!(read(96), 1); // class_defs_size
-        assert_eq!(read(88), 3); // two constructors (super and own) and one override
-        assert_eq!(read(CLASSES as usize + 8), 1); // NativeActivity
+        assert_eq!(read(96), 2); // class_defs_size
+        assert_eq!(read(88), 9);
+        assert_eq!(read(CLASSES as usize + 8), 2);
+        assert_eq!(read(CLASSES as usize + 40), 1); // NativeActivity
         let map = read(52) as usize;
         let code = (0..read(map) as usize)
             .map(|n| map + 4 + n * 12)
             .find(|&i| read(i) == 0x2001)
             .unwrap();
-        assert_eq!(read(code + 4), 1);
+        assert_eq!(read(code + 4), 2);
         let start = read(code + 8) as usize;
         assert_eq!(read(start + 12), 4);
+        assert_eq!(read(start + 16), 0x11070);
+        let start = start + 24;
         assert_eq!(
             &dex[start + 16..start + 24],
             &[0x70, 0x10, 0, 0, 0, 0, 0x0e, 0]

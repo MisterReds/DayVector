@@ -29,7 +29,7 @@ pub fn is_chat(env: &mut JNIEnv, a: &JObject) -> Result<bool> {
     let intent = env
         .call_method(a, "getIntent", "()Landroid/content/Intent;", &[])?
         .l()?;
-    if intent.is_null() {
+    if intent.is_null() || super::background::returning(env, &intent)? {
         return Ok(false);
     }
     let component = env
@@ -187,11 +187,18 @@ pub fn bind_result(env: &mut JNIEnv, activity: &JObject) -> Result<()> {
     }
     env.register_native_methods(
         class,
-        &[jni::NativeMethod {
-            name: "onActivityResult".into(),
-            sig: "(IILandroid/content/Intent;)V".into(),
-            fn_ptr: on_activity_result as *const () as *mut std::ffi::c_void,
-        }],
+        &[
+            jni::NativeMethod {
+                name: "onActivityResult".into(),
+                sig: "(IILandroid/content/Intent;)V".into(),
+                fn_ptr: on_activity_result as *const () as *mut std::ffi::c_void,
+            },
+            jni::NativeMethod {
+                name: "onNewIntent".into(),
+                sig: "(Landroid/content/Intent;)V".into(),
+                fn_ptr: super::background::new_intent as *const () as *mut _,
+            },
+        ],
     )?;
     Ok(())
 }

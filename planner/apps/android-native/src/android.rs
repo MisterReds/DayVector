@@ -1,3 +1,5 @@
+#[path = "background.rs"]
+mod background;
 #[path="chat_file.rs"]
 mod chat_file;
 #[path = "grid.rs"]
@@ -153,7 +155,7 @@ impl State {
                     state.ui.import_start();
                     screens::Page::Mods
                 }
-                Ok(None) => state.ui.start_page(),
+                Ok(None) => state.ui.reconnect_chat(),
                 Err(_) => {
                     if env.exception_check().unwrap_or(false) {
                         let _ = env.exception_clear();
@@ -242,7 +244,8 @@ unsafe extern "C" fn destroy(activity: *mut ANativeActivity) {
     let raw = unsafe { &mut *activity };
     let data = std::mem::replace(&mut raw.instance, std::ptr::null_mut());
     if !data.is_null() {
-        let state = unsafe { Box::from_raw(data.cast::<State>()) };
+        let mut state = unsafe { Box::from_raw(data.cast::<State>()) };
+        state.ui.park_chat();
         state.arm(false);
         if let Ok(mut env) = unsafe { JNIEnv::from_raw(raw.env) } {
             state.ui.close_transfer(&mut env);

@@ -4,6 +4,8 @@ DayVector — личный планировщик с нативным Android-к
 
 **Ранний доступ.** [Скачать APK для Android 9+ ARM64](https://github.com/MisterReds/DayVector/releases/latest) или добавить в Obtainium адрес `https://github.com/MisterReds/DayVector`. На физическом телефоне приёмка ещё не закончена. [План до 1.0](planner/docs/ROADMAP.md).
 
+В 0.8.13 [ассистент работает в фоне](planner/docs/BACKGROUND.md). Отправь вопрос или подтверди «Разобрать всё» и сверни DayVector. Уведомление показывает этап и открывает чат. Непрочитанный текст ответа временно хранится в зашифрованном виде. При потере процесса до окончания запроса повторная отправка возможна только вручную. [Как будет развиваться DayVector](planner/docs/PRODUCT-DIRECTION.md).
+
 В 0.8.12 **«Разобрать всё»** обрабатывает две части базы одновременно. Для небольших баз хватает одного запроса. Итоговый текст появляется по мере получения ответа.
 
 С 0.8.11 [ассистент сам выбирает таблицы и строки SQLite](planner/docs/ARCHIVES.md). Нажмите **«+» в чате**, прикрепите базу или ZIP и задайте вопрос. Для сводки по всем доступным строкам нажмите **«Разобрать всё»**. Для локальной построчной выгрузки нажмите **«Сохранить JSON»**. Крестик отключает базу для следующих вопросов.
@@ -46,7 +48,7 @@ DayVector — личный планировщик с нативным Android-к
 - **Linux:** `(cd planner && cargo build --locked --release --manifest-path apps/server/Cargo.toml)`. Для локального запуска, резервных копий и закрытого HTTPS используйте [инструкцию сервера](planner/deploy/README.md).
 - [Android: проверки и выпуск](planner/apps/android-native/README.md) · [Перенос задач](planner/docs/LOCAL-PORTABILITY-V1.md) · [Hermes](planner/integrations/hermes/README.md) · [Первый мод](planner/docs/MOD-AUTHOR-QUICKSTART.md) · [Архитектура](planner/ARCHITECTURE.md).
 
-Текущий Android-клиент — `planner/apps/android-native`. Исторические Slint- и IME-эксперименты из исходного снимка исключены. Код приложения написан на Rust. Один служебный DEX для возврата из выбора файлов создаётся [генератором на Rust](planner/tools/activity-dex/src/main.rs). Исходников Java/Kotlin и WebView нет.
+Текущий Android-клиент — `planner/apps/android-native`. Исторические Slint- и IME-эксперименты из исходного снимка исключены. Код приложения написан на Rust. Один служебный DEX для выбора файлов и фоновой работы ассистента создаётся [генератором на Rust](planner/tools/activity-dex/src/main.rs). Исходников Java/Kotlin и WebView нет.
 
 ## Лицензия
 
