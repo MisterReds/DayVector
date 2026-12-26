@@ -1,3 +1,4 @@
+use planner_local_store::task_import::Batch;
 #[path = "plan_ui.rs"]
 mod plan_ui;
 #[path = "voice_ui.rs"]
@@ -41,6 +42,8 @@ pub(super) enum Command {
     External,
     Files,
     Contents,
+    Import,
+    CommitImport,
     Overview,
     SaveText,
     Estimate,
@@ -61,6 +64,7 @@ pub(super) enum Command {
     Logout,
     Model,
     Select(usize),
+    ChoicePage(usize),
     Expand(usize),
     More,
     Clear,
@@ -85,6 +89,7 @@ enum Panel {
     Orders,
     Detail(usize),
     ConfirmDelete(usize),
+    ConfirmImport,
     ConfirmExport,
     ConfirmClear,
     ConfirmLogout,
@@ -137,6 +142,8 @@ pub(super) struct Views {
     viewport: i32,
     draft: GlobalRef,
     panel: Panel,
+    choice_page: usize,
+    picked: Vec<Item>,
     options: Vec<Choice>,
     review: Vec<GlobalRef>,
     follow: Option<(i32, i32)>,
@@ -145,6 +152,7 @@ pub(super) struct Views {
     answer: Option<GlobalRef>,
 }
 enum Outcome {
+    Import(Batch),
     Estimate(Prepared),
     Saved(String),
     Attached(Arc<crate::document::Document>, String),
@@ -188,6 +196,7 @@ pub(super) struct Assistant {
     loaded: bool,
     last_json: bool,
     recover: bool,
+    batch: Option<Arc<Batch>>,
     restored: bool,
     orders: Vec<assignments::Card>,
     report: String,
@@ -520,6 +529,11 @@ impl Assistant {
             question.clone()
         };
         let mut label = self.draft.caption();
+        let batch = if cmd == Command::CommitImport {
+            self.batch.take()
+        } else {
+            None
+        };
         let file = self.draft.file.clone();
         let prepared = if cmd == Command::SaveText {
             self.prepared.clone()
@@ -559,6 +573,15 @@ impl Assistant {
                 let mut owner = None;
                 let receipt = path.with_file_name(reply::FILE);
                 let mut result = (|| -> R<Outcome> {
+                    if cmd==Command::Import {
+                        let doc=file.as_deref().ok_or("Выбери базу.")?;
+                        return Batch::prepare(&doc.tables().collect::<Vec<_>>(),&stop).map(Outcome::Import);
+                    }
+                    if cmd==Command::CommitImport {
+                        let mut store=Store::open(&path.with_file_name("planner.sqlite3")).map_err(|_|STORAGE)?;
+                        let (added,existing)=batch.ok_or("Открой импорт заново.")?.apply(&mut store)?;
+                        return Ok(Outcome::Saved(format!("Добавлено задач: {added} · уже было: {existing}. Проверь входящие и завершённые.")));
+                    }
                     if cmd==Command::SaveText {
                         let report=prepared.as_ref().and_then(|p|p.overview.as_deref()).ok_or("Сначала открой обзор базы.")?;
                         let mut env=vm.attach_current_thread().map_err(|_|STORAGE)?;
@@ -774,6 +797,8 @@ impl Assistant {
                 "Проверяю данные в SQLite…"
             }
             Command::LastJson => "Проверяю JSON…",
+            Command::Import => "Проверяю задачи на телефоне…",
+            Command::CommitImport => "Добавляю задачи…",
             Command::Overview => "Считаю строки на телефоне…",
             Command::SaveText => "Сохраняю TXT…",
             Command::Estimate => "Проверяю число строк и объём…",
@@ -908,6 +933,15 @@ impl Assistant {
     }
 }
 impl Views {
+    fn capture_choices(&mut self, env: &mut JNIEnv) -> Result<()> {
+        for choice in &self.options {
+            self.picked.retain(|x| x.key != choice.item.key);
+            if checked(env, &choice.check)? {
+                self.picked.push(choice.item.clone());
+            }
+        }
+        Ok(())
+    }
     fn capture(&self, env: &mut JNIEnv, s: &mut Assistant) -> Result<()> {
         s.draft.text = text(env, &self.draft)?;
         Ok(())
@@ -957,12 +991,13 @@ impl Views {
             {
                 "Пауза"
             }
+            Panel::ConfirmImport => "Добавить задачи",
             Panel::ConfirmExport => "Сохранить строки в TXT",
             Panel::Feed
                 if s.job.as_ref().is_some_and(|j| {
                     matches!(
                         j.command,
-                        Overview | Estimate | Analyze | ExportJson | ExportTxt
+                        Import | Overview | Estimate | Analyze | ExportJson | ExportTxt
                     )
                 }) =>
             {
@@ -1151,7 +1186,7 @@ impl Views {
             root,
             "chat_intro",
             if s.active && archive.is_some_and(|a| a.database) {
-                "Для быстрой сводки нажми «Обзор». Или задай вопрос по базе."
+                "«Импорт» перенесёт задачи на телефон после подтверждения. «Обзор» покажет сводку."
             } else if s.active && archive.is_some() {
                 "Открой «Состав», чтобы выбрать данные для OpenAI."
             } else if s.active && with_file {
@@ -1283,6 +1318,7 @@ impl Ui {
             ("voice_done", VoiceDone),
             ("chat_forget_voice", ForgetVoice),
             ("chat_analyze", Estimate),
+            ("chat_import", Import),
             ("chat_overview", Overview),
             ("chat_save_txt", SaveText),
             ("chat_orders", Orders),
@@ -1319,6 +1355,8 @@ impl Ui {
             feed: named_ref(env, a, root, "chat_feed")?,
             viewport: 0,
             panel: Panel::Feed,
+            choice_page: 0,
+            picked: vec![],
             options: Vec::new(),
             review: Vec::new(),
             follow: None,
@@ -1337,18 +1375,33 @@ impl Ui {
             return Ok(());
         };
         let s = &mut self.chat;
+        if panel != Panel::ConfirmImport {
+            s.batch = None;
+        }
         if panel != Panel::ConfirmAnalysis {
             s.prepared = None;
         }
         let root = v.root.as_obj();
         dawn::hide_keyboard(env, a)?;
         env.call_method(root, "requestFocus", "()Z", &[])?;
+        if panel != Panel::Attach || v.panel != Panel::Attach {
+            v.choice_page = 0;
+            v.picked.clear();
+            if panel == Panel::Attach {
+                v.picked = s.draft.items.clone();
+            }
+        }
         v.options.clear();
         v.review.clear();
         self.clicks.retain(|b| {
             !matches!(
                 b.action,
-                Action::Chat(Command::Select(_) | Command::Expand(_) | Command::Detail(_))
+                Action::Chat(
+                    Command::ChoicePage(_)
+                        | Command::Select(_)
+                        | Command::Expand(_)
+                        | Command::Detail(_)
+                )
             )
         });
         let list = view(env, a, root, "chat_options")?;
@@ -1362,6 +1415,7 @@ impl Ui {
             "До 20 пар реплик хранятся на устройстве в зашифрованном виде. Длинные диалоги сокращаются. «Новый чат» удаляет историю. После перезапуска файлы подключаются отдельно. Только кнопка «Применить выбранное» меняет задачи.");
         let mut info;
         let body = match panel {
+            Panel::ConfirmImport=>("Перенести задачи?",s.batch.as_ref().map_or("",|b|b.preview.as_str())),
             Panel::Orders=>{
                 for (i,card) in s.orders.iter().enumerate(){
                     env.with_local_frame(20,|env|->Result<()>{
@@ -1465,7 +1519,21 @@ impl Ui {
                     } else {"Состав ZIP"}
                 } else {
                     match attachments(store,s.day){
-                        Ok(list)=>for item in list {let checked=s.draft.items.contains(&item);items.push((item,checked));},
+                        Ok(list)=>{
+                            let total=list.len();
+                            let start=v.choice_page.min(total.saturating_sub(1)/50*50);
+                            let end=(start+50).min(total);
+                            if total>50{
+                                for (label,offset) in [("← Назад",start.saturating_sub(50)),("Далее →",end)] {
+                                    if offset==start || offset>=total{continue}
+                                    let b=inflate(env,a,"chat_model")?;
+                                    button_text(env,&b,&format!("{label}  ·  {}–{end} из {total}",start+1))?;
+                                    let column=view(env,a,root,"chat_options")?;add(env,&column,&b)?;
+                                    self.clicks.push(Click{button:env.new_global_ref(b)?,action:Action::Chat(Command::ChoicePage(offset))});
+                                }
+                            }
+                            for item in list.into_iter().skip(start).take(50){let checked=v.picked.contains(&item);items.push((item,checked));}
+                        },
                         Err(_)=>{s.status="Не удалось прочитать записи.".into();return v.render(env,a,s);}
                     }
                     info=if items.is_empty(){empty_hint.into()}else{"Выбери план, задачи или записи «Для ИИ».".into()};
@@ -1537,6 +1605,17 @@ impl Ui {
             }
             return v.render(env, a, s);
         }
+        let c = if c == Send
+            && s.draft
+                .file
+                .as_ref()
+                .is_some_and(|d| d.tables().next().is_some())
+            && planner_local_store::task_import::is_transfer(&s.draft.text)
+        {
+            Import
+        } else {
+            c
+        };
         if c == Back {
             if let Panel::ConfirmDelete(i) = v.panel {
                 return self.panel(env, a, store, Panel::Detail(i));
@@ -1557,7 +1636,7 @@ impl Ui {
             if c == Action
                 && matches!(
                     job.command,
-                    Overview | Estimate | Analyze | Resume(_) | ExportJson | ExportTxt
+                    Import | Overview | Estimate | Analyze | Resume(_) | ExportJson | ExportTxt
                 )
             {
                 job.cancel.store(true, Ordering::Release);
@@ -1610,7 +1689,8 @@ impl Ui {
             SaveText => {
                 s.begin(env, a, path, SaveText, String::new());
             }
-            Overview | Estimate => {
+            CommitImport => {}
+            Import | Overview | Estimate => {
                 dawn::hide_keyboard(env, a)?;
                 s.prepared = None;
                 s.begin(env, a, path, c, String::new());
@@ -1645,6 +1725,11 @@ impl Ui {
             Clear => return self.panel(env, a, store, Panel::ConfirmClear),
             Add => return self.panel(env, a, store, Panel::Attach),
             Remove => s.draft.items.clear(),
+            ChoicePage(offset) => {
+                v.capture_choices(env)?;
+                v.choice_page = offset;
+                return self.panel(env, a, store, Panel::Attach);
+            }
             Expand(i) => {
                 if let Some(choice) = v.options.get_mut(i) {
                     choice.expanded = !choice.expanded;
@@ -1676,6 +1761,9 @@ impl Ui {
                     Panel::ConfirmDelete(i) => {
                         s.report.clear();
                         s.begin(env, a, path, DeleteOrder(s.orders[i].id), String::new());
+                    }
+                    Panel::ConfirmImport => {
+                        s.begin(env, a, path, CommitImport, String::new());
                     }
                     Panel::ConfirmExport => {
                         s.begin(env, a, path, ExportTxt, String::new());
@@ -1774,13 +1862,8 @@ impl Ui {
                         }
                     }
                     Panel::Attach => {
-                        let mut selection = Vec::new();
-                        for choice in &v.options {
-                            if checked(env, &choice.check)? {
-                                selection.push(choice.item.clone());
-                            }
-                        }
-                        s.draft.items = selection;
+                        v.capture_choices(env)?;
+                        s.draft.items = std::mem::take(&mut v.picked);
                     }
                     Panel::Feed | Panel::Models => {
                         s.begin(env, a, path, Model, String::new());
@@ -1932,7 +2015,8 @@ impl Ui {
                     });
                     if let Some(db) = file.archive.as_ref().filter(|b| b.database) {
                         s.status = if db.skipped.is_empty() {
-                            "«Обзор» и «В файл» работают на телефоне. Вопросы отправляются в OpenAI.".into()
+                            "«Импорт» переносит задачи без OpenAI. Вопросы отправляются в OpenAI."
+                                .into()
                         } else {
                             format!(
                                 "OpenAI получит структуру и результаты запросов. {}",
@@ -2028,6 +2112,12 @@ impl Ui {
                 s.status = msg;
             }
             Ok(Outcome::Saved(msg)) => s.status = msg,
+            Ok(Outcome::Import(batch)) => {
+                if views.is_some() {
+                    s.batch = Some(Arc::new(batch));
+                    return self.panel(env, a, store, Panel::ConfirmImport);
+                }
+            }
             Ok(Outcome::Estimate(size)) => {
                 if views.is_some() {
                     s.prepared = Some(Arc::new(size));

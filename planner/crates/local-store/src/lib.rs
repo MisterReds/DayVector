@@ -1,3 +1,4 @@
+pub mod task_import;
 pub mod sqlite_preview;
 mod assistant;
 mod knowledge;

@@ -95,6 +95,7 @@ pub enum Page {
     NewSubtask(String),
 }
 enum Action {
+    ListOffset(usize),
     Chat(chat_ui::Command),
     Knowledge(knowledge_ui::Command),
     Quick,
@@ -175,6 +176,7 @@ struct Card {
 }
 #[derive(Default)]
 pub struct Ui {
+    list_offset: usize,
     chat: chat_ui::Assistant,
     chat_views: Option<chat_ui::Views>,
     page: Page,
@@ -398,6 +400,7 @@ impl Ui {
         // Prepare complete replacement before detaching the existing page/draft.
         let mut next = Self {
             page: page.clone(),
+            list_offset: if self.page==page { self.list_offset }else{0},
             chat: self.chat.clone(),
             history: self.history.clone(),
             pending_mod: self.pending_mod.clone(),
@@ -689,7 +692,24 @@ impl Ui {
                 }
                 visible(env, &empty, items.is_empty())?;
                 let schedule = store.schedule_summary()?;
-                for t in items {
+                const PAGE_SIZE: usize = 60;
+                let count=items.len();
+                let start=next.list_offset.min(count.saturating_sub(1)/PAGE_SIZE*PAGE_SIZE);
+                next.list_offset=start;
+                let end=(start+PAGE_SIZE).min(count);
+                if count>PAGE_SIZE {
+                    let note=new_view(env,a,"android/widget/TextView")?;
+                    set_text(env,&note,&format!("{}–{} из {} · поиск по всем задачам",start+1,end,count))?;
+                    add(env,&column,&note)?;
+                    for (label,offset) in [("← Назад",start.saturating_sub(PAGE_SIZE)),("Далее →",end)] {
+                        if offset==start || offset>=count {continue}
+                        let b=inflate(env,a,"chat_model")?;
+                        button_text(env,&b,label)?;
+                        add(env,&column,&b)?;
+                        next.clicks.push(Click{button:env.new_global_ref(b)?,action:Action::ListOffset(offset)});
+                    }
+                }
+                for t in items.into_iter().skip(start).take(PAGE_SIZE) {
                     env.with_local_frame(24, |env| {
                         if page == Page::Overdue {
                             if let Some(at) = store.task_plan(&t.id)?.deadline_utc {
@@ -1114,7 +1134,12 @@ impl Ui {
                         button_text(env, b.button.as_obj(), if shown { "Списком" } else { "По часам" })?;
                     }
                 }
+                Action::ListOffset(offset) => {
+                    self.list_offset=*offset;
+                    self.show(env,a,store,self.page.clone())?;
+                }
                 Action::Search(editor) => {
+                    self.list_offset=0;
                     let query = text(env, editor)?.trim().to_owned();
                     let to = if query.is_empty() { Page::Inbox } else { Page::Search(query) };
                     self.show(env, a, store, to)?;
