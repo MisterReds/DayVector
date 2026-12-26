@@ -51,6 +51,7 @@ pub(super) enum Command {
     ReadOrder(usize, Uuid),
     Forget,
     DeleteOrder(Uuid),
+    LastJson,
     ExportMenu,
     ExportJson,
     ExportTxt,
@@ -146,6 +147,7 @@ pub(super) struct Views {
 enum Outcome {
     Estimate(Prepared),
     Saved(String),
+    Attached(Arc<crate::document::Document>, String),
     Models(String, Vec<(String, String)>),
     Answer(String),
     Logout(bool),
@@ -183,9 +185,32 @@ pub(super) struct Assistant {
     booting: Option<Rc<Receiver<R<Boot>>>>,
     active: bool,
     loaded: bool,
+    last_json: bool,
     recover: bool,
     orders: Vec<assignments::Card>,
     report: String,
+}
+const LAST: &str = "last-json.sealed";
+fn attach_json(
+    env: &mut JNIEnv,
+    resolver: &JObject,
+    uri: &GlobalRef,
+    name: &str,
+    path: &Path,
+) -> R<Outcome> {
+    let file = portable_file::reopen_download(env, resolver, uri)
+        .map_err(|_| "Не удалось открыть JSON. Выбери его через «+».")?;
+    let size = file.metadata().map_err(|_| STORAGE)?.len();
+    if size > 512 * 1024 * 1024 {
+        return Err("JSON больше 512 МБ.");
+    }
+    let doc =
+        crate::document::Document::export(name, file, size as usize, path.parent().ok_or(STORAGE)?)
+            .map_err(|_| "Не удалось проверить JSON. Выбери исходную выгрузку.")?;
+    Ok(Outcome::Attached(
+        Arc::new(doc),
+        format!("Подключён JSON из Загрузки/DayVector/{name}. Задай вопрос."),
+    ))
 }
 fn orders(env: &mut JNIEnv, path: &Path, profile: &Profile) -> R<Vault> {
     use ring::rand::{SecureRandom, SystemRandom};
@@ -309,6 +334,7 @@ impl Assistant {
             return;
         }
         self.loaded = true;
+        self.last_json = dir.join(LAST).exists();
         let path = dir.join("assistant.sealed");
         if !path.exists() {
             return;
@@ -462,7 +488,7 @@ impl Assistant {
         };
         let resolver = if matches!(
             cmd,
-            Command::ExportJson | Command::ExportTxt | Command::SaveText
+            Command::LastJson | Command::ExportJson | Command::ExportTxt | Command::SaveText
         ) {
             if !portable_file::export_supported(env).unwrap_or(false) {
                 return Err("Сохранение файлов доступно с Android 10.");
@@ -520,7 +546,7 @@ impl Assistant {
                         let wal = doc.archive.as_ref().is_some_and(|a| a.wal);
                         let mut n = 0;
                         let mut failure = "Файл не сохранён. Проверь свободное место.";
-                        portable_file::save_download(&mut env, resolver.as_obj(), &name,mime, |file| {
+                        let uri=portable_file::save_download(&mut env, resolver.as_obj(), &name,mime, |file| {
                             let writer=std::io::BufWriter::new(file);
                             n = if txt { full_analysis::export_text(writer,&tables,wal,&stop) }
                             else {planner_local_store::sqlite_preview::export_json(writer,&tables,wal,&stop)}
@@ -531,6 +557,18 @@ impl Assistant {
                             Ok(())
                         })
                         .map_err(|_| failure)?;
+                        if !txt {
+                            let connected=(||->R<Outcome>{
+                                let _guard=ACCESS.lock().map_err(|_|STORAGE)?;
+                                let profile=load(&mut env,&path)?;
+                                let raw=env.call_method(uri.as_obj(),"toString","()Ljava/lang/String;",&[]).and_then(|x|x.l()).map_err(|_|STORAGE)?;
+                                let location:String=env.get_string(&jni::objects::JString::from(raw)).map_err(|_|STORAGE)?.into();
+                                let record=serde_json::to_vec(&(profile.owner(),&location,&name)).map_err(|_|STORAGE)?;
+                                Sealed::save_chat(&mut env,&path.with_file_name(LAST),&record).map_err(|_|STORAGE)?;
+                                attach_json(&mut env,resolver.as_obj(),&uri,&name,&path)
+                            })();
+                            return connected.or_else(|_|Ok(Outcome::Saved(format!("Сохранён в Загрузки/DayVector/{name}. JSON не подключён, осталось прежнее вложение."))));
+                        }
                         return Ok(Outcome::Saved(format!(
                             "Сохранено строк {n} · Загрузки/DayVector/{name}"
                         )));
@@ -541,6 +579,15 @@ impl Assistant {
                         Some((listener, profile)) => (Some(listener), profile),
                         None => (None, load(&mut env, &path)?),
                     };
+                    if cmd==Command::LastJson {
+                        let record=Sealed::read_chat(&mut env,&path.with_file_name(LAST)).map_err(|_|STORAGE)?.ok_or(STORAGE)?;
+                        let (owner,location,name):(String,String,String)=serde_json::from_str(&record).map_err(|_|STORAGE)?;
+                        if !profile.active() || owner!=profile.owner(){return Err("Этот экспорт принадлежит другому аккаунту.");}
+                        let value=env.new_string(location).map_err(|_|STORAGE)?;
+                        let raw=env.call_static_method("android/net/Uri","parse","(Ljava/lang/String;)Landroid/net/Uri;",&[JValue::Object(&value)]).and_then(|v|v.l()).map_err(|_|STORAGE)?;
+                        let uri=env.new_global_ref(raw).map_err(|_|STORAGE)?;
+                        return attach_json(&mut env,resolver.as_ref().ok_or(STORAGE)?.as_obj(),&uri,&name,&path);
+                    }
                     if matches!(cmd,Command::Orders|Command::DeleteOrder(_)|Command::ReadOrder(..)){
                         let vault=orders(&mut env,&path,&profile)?;
                         match cmd{
@@ -551,6 +598,7 @@ impl Assistant {
                         return vault.list().map(Outcome::Orders);
                     }
                     if cmd == Command::Logout {
+                        let _=std::fs::remove_file(path.with_file_name(LAST));
                         let root=path.with_file_name(assignments::ROOT);
                         if root.exists(){std::fs::remove_dir_all(&root).map_err(|_|"Не удалось очистить поручения. Повтори выход.")?;}
                         let key=path.with_file_name("analysis-key.sealed");
@@ -676,6 +724,7 @@ impl Assistant {
             {
                 "Проверяю данные в SQLite…"
             }
+            Command::LastJson => "Проверяю JSON…",
             Command::Overview => "Считаю строки на телефоне…",
             Command::SaveText => "Сохраняю TXT…",
             Command::Estimate => "Проверяю число строк и объём…",
@@ -883,6 +932,14 @@ impl Views {
         for (id, yes) in [
             ("chat_feed", feed),
             (
+                "chat_last_json",
+                feed && s.active
+                    && !busy
+                    && s.last_json
+                    && s.reader.is_none()
+                    && s.draft.file.is_none(),
+            ),
+            (
                 "chat_orders",
                 feed && !busy && s.active && s.reader.is_none(),
             ),
@@ -1016,6 +1073,9 @@ impl Views {
                 root,
                 "chat_filename",
                 &match &doc.archive {
+                    Some(_) if doc.is_export() => {
+                        format!("JSON · таблиц {}\n{}", doc.tables().count(), doc.label)
+                    }
                     Some(arc) => format!("{}\n{}", arc.summary(), doc.label),
                     None => format!("В OpenAI · {}", doc.label),
                 },
@@ -1177,6 +1237,7 @@ impl Ui {
             ("chat_overview", Overview),
             ("chat_save_txt", SaveText),
             ("chat_orders", Orders),
+            ("chat_last_json", LastJson),
             ("chat_forget_order", Forget),
             ("chat_export", ExportMenu),
             ("chat_full_json", ExportJson),
@@ -1279,7 +1340,7 @@ impl Ui {
             }
             Panel::ConfirmExport=>{
                 let count=s.draft.file.as_ref().map_or(0,|d|d.tables().count());
-                info=format!("Доступно таблиц {count}. Файл останется в Загрузки/DayVector без шифрования. В OpenAI ничего не отправляется.\n\nTXT для чтения и поиска\nВсе строки доступных таблиц. Скрытые поля и двоичные данные исключены.\n\nJSON для переноса данных\nВсе обычные столбцы, включая двоичные данные и скрытые поля. Могут быть пароли, токены и личные данные.");
+                info=format!("Доступно таблиц {count}. Файл останется в Загрузки/DayVector без шифрования. В OpenAI ничего не отправляется.\n\nTXT для чтения и поиска\nВсе строки доступных таблиц. Скрытые поля и двоичные данные исключены.\n\nJSON для переноса данных\nВсе обычные столбцы, включая двоичные данные и скрытые поля. Может содержать пароли. После сохранения подключу JSON к чату. При отправке вопроса OpenAI получит структуру и результаты запросов без скрытых полей.");
                 if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
                 ("Сохранить в файл",info.as_str())
             }
@@ -1490,6 +1551,11 @@ impl Ui {
                             "Не удалось открыть выбор файла. Проверь системное приложение «Файлы»."
                                 .into();
                     }
+                }
+            }
+            LastJson => {
+                if s.draft.file.is_none() {
+                    s.begin(env, a, path, LastJson, String::new());
                 }
             }
             SaveText => {
@@ -1900,6 +1966,11 @@ impl Ui {
                 if views.is_some() {
                     return self.panel(env, a, store, Panel::Detail(i));
                 }
+            }
+            Ok(Outcome::Attached(doc, msg)) => {
+                s.draft.file = Some(doc);
+                s.last_json = true;
+                s.status = msg;
             }
             Ok(Outcome::Saved(msg)) => s.status = msg,
             Ok(Outcome::Estimate(size)) => {

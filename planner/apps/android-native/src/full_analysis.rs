@@ -496,6 +496,69 @@ mod tests {
         assert!(overview(&[t], false, &stop).is_err());
     }
     #[test]
+    fn large_export_uses_tables_instead_of_raw_file_upload() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE "a""b"(id INTEGER, num REAL, text TEXT, empty TEXT, password TEXT);
+        WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<6000)
+        INSERT INTO "a""b" SELECT i,-1.25,printf('%01000d',i),NULL,'SECRET' FROM ids;"#,
+        )
+        .unwrap();
+        let d = Document::new(
+            "in.sqlite",
+            "",
+            db.serialize(rusqlite::MAIN_DB).unwrap().to_vec(),
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        export_json(
+            &mut bytes,
+            &d.tables().collect::<Vec<_>>(),
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(bytes.len() > crate::document::LIMIT);
+        let json = Document::new("out.json", "application/json", bytes).unwrap();
+        let table = json.tables().next().unwrap();
+        assert_eq!(table.columns, ["id", "num", "text", "empty"]);
+        assert_eq!(table.row_count().unwrap(), 6000);
+        assert!(json.is_export() && json.len() == 0);
+    }
+    #[test]
+    fn json_export_reopens_as_filtered_tables() {
+        let d = database();
+        let stop = AtomicBool::new(false);
+        let mut out = Vec::new();
+        export_json(&mut out, &d.tables().collect::<Vec<_>>(), true, &stop).unwrap();
+        let doc =
+            Document::new("tables-0123456789ab.json", "application/json", out.clone()).unwrap();
+        assert!(doc.is_export() && doc.follow_up().unwrap().is_export());
+        let tables = doc.tables().collect::<Vec<_>>();
+        assert_eq!(tables.len(), 3);
+        assert_eq!(tables[2].row_count().unwrap(), 5201);
+        assert!(!tables[2].columns.iter().any(|n| n == "token"));
+        let report = overview(&tables, true, &stop).unwrap().overview.unwrap();
+        assert!(report.contains("Задача-5201") && !report.contains("SECRET"));
+        let mut parts = vec![];
+        doc.append(&mut parts);
+        let content = json!(parts).to_string();
+        assert!(
+            content.contains("JSON-экспорт")
+                && !content.contains("SECRET")
+                && !content.contains("file_data")
+        );
+        let text = String::from_utf8(out).unwrap();
+        for broken in [
+            text.replace("5208}", "5207}"),
+            text.replace("5201}", "5202}"),
+            text.replacen("[1,", "[1,1,", 1),
+            format!("{text}x"),
+        ] {
+            assert!(Document::new("db.json", "", broken.into_bytes()).is_err());
+        }
+    }
+    #[test]
     fn every_task_once_and_real_nonempty_counts() {
         let d = database();
         let tables = d.tables().collect::<Vec<_>>();

@@ -286,7 +286,7 @@ pub(super) fn save_json(
     name: &str,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<()> {
-    save_download(env, resolver, name, JSON, write)
+    save_download(env, resolver, name, JSON, write).map(|_| ())
 }
 pub(super) fn save_text(
     env: &mut JNIEnv<'_>,
@@ -297,6 +297,23 @@ pub(super) fn save_text(
     save_download(env, resolver, name, "text/plain", |f| {
         Ok(f.write_all(text.as_bytes())?)
     })
+    .map(|_| ())
+}
+pub(super) fn reopen_download(
+    env: &mut JNIEnv,
+    resolver: &JObject,
+    uri: &GlobalRef,
+) -> Result<File> {
+    let mode = env.new_string("r")?;
+    let desc = env
+        .call_method(
+            resolver,
+            "openFileDescriptor",
+            "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;",
+            &[JValue::Object(uri.as_obj()), JValue::Object(&mode)],
+        )?
+        .l()?;
+    owned_file(env, &desc)
 }
 pub(super) fn save_download(
     env: &mut JNIEnv<'_>,
@@ -304,7 +321,7 @@ pub(super) fn save_download(
     name: &str,
     mime: &str,
     write: impl FnOnce(&mut File) -> Result<()>,
-) -> Result<()> {
+) -> Result<GlobalRef> {
     let volume = env.new_string("external_primary")?;
     let downloads = env
         .call_static_method(
@@ -374,7 +391,8 @@ pub(super) fn save_download(
             ],
         );
     }
-    written
+    written?;
+    Ok(env.new_global_ref(uri)?)
 }
 
 pub(super) fn verify_grant(

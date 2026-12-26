@@ -255,3 +255,7 @@ fn inspect_inner(db: Connection, wal: bool, size: usize) -> rusqlite::Result<Sna
         wal,
     })
 }
+
+#[path = "sqlite_export_reader.rs"]
+mod export_reader;
+pub use export_reader::read_export;

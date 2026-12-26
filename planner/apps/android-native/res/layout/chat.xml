@@ -7,6 +7,7 @@
     </LinearLayout>
     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#E7E9E5"/>
     <ToggleButton android:id="@+id/chat_orders" style="@style/ChatOption" android:layout_marginHorizontal="16dp" android:layout_marginTop="8dp" android:minHeight="48dp" android:drawableEnd="@drawable/chat_up" android:textOn="Поручения" android:textOff="Поручения" android:visibility="gone"/>
+    <ToggleButton android:id="@+id/chat_last_json" style="@style/ChatOption" android:layout_marginHorizontal="16dp" android:layout_marginTop="8dp" android:minHeight="48dp" android:drawableEnd="@drawable/chat_up" android:textOn="Открыть последний JSON" android:textOff="Открыть последний JSON" android:visibility="gone"/>
     <ScrollView android:id="@+id/chat_feed" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:fillViewport="true">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingHorizontal="18dp" android:paddingVertical="12dp">
             <LinearLayout android:id="@+id/chat_welcome" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical" android:gravity="center">

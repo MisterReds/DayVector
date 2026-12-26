@@ -90,7 +90,9 @@ fn database(bytes: Vec<u8>) -> Result<Archive, String> {
     open_db(bytes.as_slice(), bytes.len(), &std::env::temp_dir())
 }
 pub fn open_db(reader: impl Read, size: usize, cache: &Path) -> Result<Archive, String> {
-    let db = inspect_reader(reader, size, cache)?;
+    from_snapshot(inspect_reader(reader, size, cache)?)
+}
+pub fn from_snapshot(db: planner_local_store::sqlite_preview::Snapshot) -> Result<Archive, String> {
     if db.tables.is_empty() {
         return Err("В SQLite нет доступных обычных таблиц с текстом или числами.".into());
     }

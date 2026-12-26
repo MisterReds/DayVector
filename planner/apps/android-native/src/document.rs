@@ -130,6 +130,25 @@ impl Document {
             &std::env::temp_dir(),
         )
     }
+    pub fn export(
+        name: &str,
+        reader: impl Read,
+        size: usize,
+        cache: &Path,
+    ) -> Result<Self, String> {
+        let db = planner_local_store::sqlite_preview::read_export(reader, size, cache)?;
+        Ok(Self {
+            label: label(name, "JSON", size),
+            archive: Some(chat_zip::from_snapshot(db)?),
+            mime: "application/json",
+            ext: "json",
+            data: Arc::from([]),
+            source: None,
+        })
+    }
+    pub fn is_export(&self) -> bool {
+        self.ext == "json" && self.archive.is_some()
+    }
     pub fn open(
         name: &str,
         ty: &str,
@@ -137,14 +156,22 @@ impl Document {
         size: usize,
         cache: &Path,
     ) -> Result<Self, String> {
-        let mut head = [0; 16];
-        let data = &mut head[..size.min(16)];
+        let mut head = [0; 40];
+        let data = &mut head[..size.min(40)];
         reader
             .read_exact(data)
             .and_then(|_| reader.rewind())
             .map_err(|_| "Не удалось прочитать заголовок файла.")?;
         let ext = suffix(name);
         let mime = media_type(ty);
+        if data.starts_with(br#"{"format":"dayvector-tables-1""#)
+            || (ext == "json"
+                && name.starts_with("tables-")
+                && name.len() == 24
+                && name[7..].bytes().take(12).all(|b| b.is_ascii_hexdigit()))
+        {
+            return Self::export(name, reader, size, cache);
+        }
         if database_name(name) || data.starts_with(b"SQLite format 3\0") {
             return Ok(Self {
                 label: label(name, "SQLite", size),
@@ -380,6 +407,9 @@ impl Document {
             parts.push(self.part("document"));
             return;
         };
+        if self.is_export() {
+            parts.push(json!({"type":"input_text","text":"Подключён JSON-экспорт DayVector. Приложение прочитало файл и проверило структуру, ширину строк и счётчики записей. Следующие таблицы SQLite — локальное представление этого JSON. Используй их для ответов о файле. Не проси прикрепить его повторно. Скрытые поля и двоичные значения недоступны. Смысловые ошибки и связи требуют отдельных проверок."}));
+        }
         let mut text = String::new();
         for (index, (file, selected)) in archive.files.iter().zip(&archive.selected).enumerate() {
             if !selected || file.source.is_some() {
