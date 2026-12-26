@@ -555,8 +555,12 @@ fn payload(
         Value::Array(parts)
     };
     input.push(json!({"role":"user","content":content}));
+    let mut instructions = crate::proposal::INSTRUCTIONS.to_owned();
+    if !history.is_empty() && files.is_empty() {
+        instructions.push_str("\nВ этом запросе нет подключённых файлов. Историю можно обсуждать, но не утверждай, что открыл прошлое вложение. Если нужны свежие данные JSON, предложи кнопку «Открыть последний JSON» при её наличии или «+» для выбора файла.");
+    }
     json!({"model":model,"stream":true,"store":false,"input":input,
-    "instructions":crate::proposal::INSTRUCTIONS})
+    "instructions":instructions})
 }
 #[cfg(test)]
 fn stream(reader: impl Read) -> R<String> {

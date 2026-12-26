@@ -150,6 +150,7 @@ enum Outcome {
     Attached(Arc<crate::document::Document>, String),
     Models(String, Vec<(String, String)>),
     Answer(String),
+    Unsaved(String),
     Logout(bool),
     Orders(Vec<assignments::Card>),
     Report(usize, String),
@@ -187,6 +188,7 @@ pub(super) struct Assistant {
     loaded: bool,
     last_json: bool,
     recover: bool,
+    restored: bool,
     orders: Vec<assignments::Card>,
     report: String,
 }
@@ -282,8 +284,20 @@ impl Ui {
         Page::Chat
     }
 }
+const HISTORY: &str = "conversation-v1.sealed";
+const READ_HISTORY: &str = "dayvector.open-saved-conversation.v1";
+fn clear_history(path: &Path) -> R<()> {
+    for name in [reply::FILE, HISTORY] {
+        if let Err(e) = std::fs::remove_file(path.with_file_name(name)) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err("Не удалось удалить переписку. Повтори очистку.");
+            }
+        }
+    }
+    Ok(())
+}
 enum Boot {
-    Reply(String),
+    History(Vec<Turn>),
     Local(Option<ModelList>),
     Fresh(String, Vec<(String, String)>),
 }
@@ -296,15 +310,35 @@ fn restore(env: &mut JNIEnv, path: &Path, recover: bool, tx: &mpsc::Sender<R<Boo
     if !profile.active() {
         return Ok(());
     }
+    let mut turns = match Sealed::read_chat(env, &path.with_file_name(HISTORY)) {
+        Ok(Some(record)) => {
+            crate::conversation::restore(profile.owner(), &record).unwrap_or_default()
+        }
+        Ok(None) => Vec::new(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            let _ = tx.send(Err("Не удалось открыть историю чата."));
+            Vec::new()
+        }
+    };
     if recover {
         let saved = path.with_file_name(reply::FILE);
         if let Ok(Some(record)) = Sealed::read_chat(env, &saved) {
             if let Some(answer) = reply::decode(profile.owner(), &record) {
-                let _ = tx.send(Ok(Boot::Reply(answer.into())));
+                turns.push(Turn {
+                    question: "Предыдущий запрос".into(),
+                    caption: String::new(),
+                    answer: answer.into(),
+                });
+            } else if record.as_str() == READ_HISTORY && turns.is_empty() {
+                let _ = tx.send(Err("Не удалось восстановить ответ."));
             }
         } else {
             let _ = env.exception_clear();
         }
+    }
+    if !turns.is_empty() {
+        let _ = tx.send(Ok(Boot::History(turns)));
     }
     let cached = match Sealed::read_chat(env, &path.with_file_name("assistant-models.sealed")) {
         Ok(Some(value)) => ModelList::decode(&value, profile.owner()),
@@ -389,12 +423,9 @@ impl Assistant {
                     self.booting = None;
                     return true;
                 }
-                Ok(Ok(Boot::Reply(answer))) => {
-                    self.history.push(Turn {
-                        caption: String::new(),
-                        question: "Предыдущий запрос".into(),
-                        answer,
-                    });
+                Ok(Ok(Boot::History(turns))) => {
+                    self.history = turns;
+                    self.restored = true;
                 }
                 Ok(Ok(Boot::Local(cached))) => {
                     self.active = true;
@@ -478,6 +509,17 @@ impl Assistant {
         let saved = checkpoint.clone();
         let model = self.catalog.current().map(|m| m.0.clone());
         let history = context(&self.history);
+        let archive = if matches!(cmd, Command::Send | Command::Analyze | Command::Resume(_)) {
+            self.history.clone()
+        } else {
+            Vec::new()
+        };
+        let mut original = if cmd == Command::Send {
+            self.draft.text.clone()
+        } else {
+            question.clone()
+        };
+        let mut label = self.draft.caption();
         let file = self.draft.file.clone();
         let prepared = if cmd == Command::SaveText {
             self.prepared.clone()
@@ -516,7 +558,7 @@ impl Assistant {
             .spawn(move || {
                 let mut owner = None;
                 let receipt = path.with_file_name(reply::FILE);
-                let result = (|| -> R<Outcome> {
+                let mut result = (|| -> R<Outcome> {
                     if cmd==Command::SaveText {
                         let report=prepared.as_ref().and_then(|p|p.overview.as_deref()).ok_or("Сначала открой обзор базы.")?;
                         let mut env=vm.attach_current_thread().map_err(|_|STORAGE)?;
@@ -598,6 +640,7 @@ impl Assistant {
                         return vault.list().map(Outcome::Orders);
                     }
                     if cmd == Command::Logout {
+                        clear_history(&path)?;
                         let _=std::fs::remove_file(path.with_file_name(LAST));
                         let root=path.with_file_name(assignments::ROOT);
                         if root.exists(){std::fs::remove_dir_all(&root).map_err(|_|"Не удалось очистить поручения. Повтори выход.")?;}
@@ -630,6 +673,7 @@ impl Assistant {
                         let _=progress.send(Update::Status("Поручение сохранено. Начинаю разбор…".into()));
                     }
                     if ticket.is_some() {
+                        if let Some(job)=&order{original=job.request.question.clone();label=job.request.title.clone();}
                         owner = Some(profile.owner().to_owned());
                         let marker = reply::encode(profile.owner(),order.as_ref().map(|_|"Проверь «Поручения». Если разбор прервался, его можно продолжить без исходного файла."));
                         if Sealed::save_chat(&mut env, &receipt, marker.as_bytes()).is_err() {
@@ -691,8 +735,13 @@ impl Assistant {
                 })();
                 if let Some(ticket) = ticket {
                     if let (Some(owner), Ok(Outcome::Answer(answer))) = (owner, &result) {
-                        let record = Zeroizing::new(reply::encode(&owner, Some(answer)));
                         if let Ok(mut env) = vm.attach_current_thread() {
+                            let persisted=crate::conversation::snapshot(&owner,&archive,&original,&label,answer)
+                                .map(Zeroizing::new)
+                                .is_some_and(|bytes|Sealed::save_chat(&mut env,&path.with_file_name(HISTORY),&bytes).is_ok());
+                            if !persisted {let _=env.exception_clear();}
+                            let record=Zeroizing::new(if persisted{READ_HISTORY.to_owned()}else{reply::encode(&owner,Some(answer))});
+                            if !persisted{result=Ok(Outcome::Unsaved(answer.clone()));}
                             if Sealed::save_chat(&mut env, &receipt, record.as_bytes()).is_err() {
                                 let _ = env.exception_clear();
                                 let _ = std::fs::remove_file(&receipt);
@@ -1310,7 +1359,7 @@ impl Ui {
         );
         let privacy=concat!("OpenAI получит вопрос, выбранные вложения и до четырёх последних пар реплик. ",
             "Таблицы SQLite доступны до снятия вложения. Остальные вложения разовые. Содержание может остаться в ответах.\n\n",
-            "В чате видны последние 20 пар реплик до закрытия процесса. Только кнопка «Применить выбранное» меняет задачи.");
+            "До 20 пар реплик хранятся на устройстве в зашифрованном виде. Длинные диалоги сокращаются. «Новый чат» удаляет историю. После перезапуска файлы подключаются отдельно. Только кнопка «Применить выбранное» меняет задачи.");
         let mut info;
         let body = match panel {
             Panel::Orders=>{
@@ -1390,7 +1439,7 @@ impl Ui {
                 ("Выбери модель","Доступно по твоему плану ChatGPT. Смена модели сохранит переписку.")
             }
             Panel::Settings => ("Настройки чата",privacy),
-            Panel::ConfirmClear=>("Начать новый чат?","Переписка, черновик и вложения исчезнут из чата. Задачи, записи и поручения останутся."),
+            Panel::ConfirmClear=>("Начать новый чат?","Сохранённая переписка удалится с устройства. Черновик и вложения исчезнут из чата. Задачи, записи и поручения останутся."),
             Panel::ConfirmLogout=>("Выйти из ChatGPT?","Переписка, черновик и все поручения удалятся. Для следующего разговора понадобится вход через браузер."),
             Panel::Archive|Panel::Attach=>{
                 let mut items = Vec::new();
@@ -1690,6 +1739,10 @@ impl Ui {
                         s.begin(env, a, path, Logout, String::new());
                     }
                     Panel::ConfirmClear => {
+                        if let Err(msg) = clear_history(&path) {
+                            s.status = msg.into();
+                            return v.render(env, a, s);
+                        }
                         s.history.clear();
                         s.proposal = None;
                         s.draft = Draft::default();
@@ -1818,9 +1871,10 @@ impl Ui {
             return Ok(());
         }
         if self.chat.poll_boot(env, &self.private_dir) {
-            if self.chat.recover && !self.chat.history.is_empty() {
+            if self.chat.restored && !self.chat.history.is_empty() {
                 if let Some(v) = self.chat_views.as_mut() {
                     v.messages(env, a, &self.chat)?;
+                    self.chat.restored = false;
                     self.chat.recover = false;
                     let _ = std::fs::remove_file(self.private_dir.join(reply::FILE));
                     background::dismiss(env, a);
@@ -1953,6 +2007,7 @@ impl Ui {
             v.capture(env, s)?;
         }
         let mut reset = false;
+        let unsaved = matches!(&result, Ok(Outcome::Unsaved(_)));
         match result {
             Ok(Outcome::Orders(cards)) => {
                 s.orders = cards;
@@ -1984,7 +2039,10 @@ impl Ui {
                 s.remember(env, &self.private_dir);
                 s.active = true;
             }
-            Ok(Outcome::Answer(answer)) => {
+            Ok(Outcome::Answer(answer) | Outcome::Unsaved(answer)) => {
+                if unsaved {
+                    s.status = "Ответ получен, но сохранить историю не удалось.".into();
+                }
                 if let Some(q) = s.pending.take() {
                     if s.draft.file.is_none() {
                         s.draft.file = q.file.as_deref().and_then(|f| f.follow_up());

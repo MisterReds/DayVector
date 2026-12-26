@@ -69,11 +69,73 @@ impl Draft {
         Ok(msg)
     }
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Turn {
     pub question: String,
     pub caption: String,
     pub answer: String,
+}
+// Sealed serializes ciphertext as JSON bytes. Leave room for its envelope.
+const BUDGET: usize = 60 * 1024;
+const FORMAT: &str = "dayvector.conversation.v1";
+pub fn snapshot(
+    owner: &str,
+    history: &[Turn],
+    question: &str,
+    caption: &str,
+    answer: &str,
+) -> Option<Vec<u8>> {
+    if owner.is_empty() {
+        return None;
+    }
+    let answer = crate::proposal::visible_text(answer).trim();
+    let mut last = Turn {
+        question: if question.len() > 48000 {
+            "[Длинное сообщение было передано файлом]".into()
+        } else {
+            question.to_owned()
+        },
+        caption: caption.to_owned(),
+        answer: if answer.is_empty() {
+            "Было предложено изменение плана. Для проверки запроси его ещё раз.".into()
+        } else {
+            answer.into()
+        },
+    };
+    let mut start = history.len().saturating_sub(19);
+    loop {
+        let turns: Vec<_> = history[start..]
+            .iter()
+            .chain(std::iter::once(&last))
+            .collect();
+        let bytes = serde_json::to_vec(&(FORMAT, owner, turns)).ok()?;
+        if bytes.len() <= BUDGET {
+            return Some(bytes);
+        }
+        if start < history.len() {
+            start += 1;
+            continue;
+        }
+        let field = [&mut last.answer, &mut last.question, &mut last.caption]
+            .into_iter()
+            .max_by_key(|s| s.len())?;
+        if field.len() < 128 {
+            return None;
+        }
+        let mut cut = field.len() * 3 / 4;
+        while !field.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        field.truncate(cut);
+        field.push_str("… [сокращено]");
+    }
+}
+pub fn restore(owner: &str, bytes: &str) -> Option<Vec<Turn>> {
+    if owner.is_empty() || bytes.len() > BUDGET {
+        return None;
+    }
+    let (format, account, turns): (String, String, Vec<Turn>) = serde_json::from_str(bytes).ok()?;
+    (format == FORMAT && account == owner && turns.len() <= 20).then_some(turns)
 }
 pub fn context(history: &[Turn]) -> Vec<(String, String)> {
     history[history.len().saturating_sub(4)..]
@@ -150,6 +212,33 @@ mod tests {
         }])[0]
             .0
             .contains("конец"));
+    }
+    #[test]
+    fn history_is_owned_bounded_and_contains_only_visible_replies() {
+        let mut history = Vec::new();
+        for i in 0..23 {
+            let data = snapshot(
+                "a",
+                &history,
+                &i.to_string(),
+                "file",
+                "готово\n<dayvector>[{}]</dayvector>",
+            )
+            .unwrap();
+            let text = std::str::from_utf8(&data).unwrap();
+            assert!(!text.contains("<dayvector>"));
+            assert!(restore("b", text).is_none() && restore("", text).is_none());
+            history = restore("a", text).unwrap();
+        }
+        assert_eq!(history.len(), 20);
+        assert_eq!(history[0].question, "3");
+        assert_eq!(context(&history)[3].0, "22");
+        assert!(restore("a", "bad").is_none());
+        let bytes = snapshot("a", &history, &"х".repeat(30000), "", &"я".repeat(32000)).unwrap();
+        assert!(bytes.len() <= BUDGET);
+        let restored = restore("a", std::str::from_utf8(&bytes).unwrap()).unwrap();
+        assert!(restored.last().unwrap().answer.ends_with("[сокращено]"));
+        assert!(!restored.last().unwrap().question.contains('х'));
     }
     #[test]
     fn only_four_recent_pairs_without_attachments() {
