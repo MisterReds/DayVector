@@ -26,6 +26,11 @@ pub struct Archive {
 }
 
 impl Archive {
+    pub fn is_video(&self) -> bool {
+        self.files
+            .first()
+            .is_some_and(|file| file.frame().is_some())
+    }
     pub fn summary(&self) -> String {
         let n = self.selected.iter().filter(|&&b| b).count();
         if self.database {
@@ -35,6 +40,13 @@ impl Archive {
                 format!("SQLite · таблиц {count} + {extras} файлов")
             } else {
                 format!("SQLite · таблиц {count}")
+            };
+        }
+        if self.is_video() {
+            return if n == 0 {
+                "Выбери кадры".into()
+            } else {
+                format!("Кадры · {n} из {}", self.total)
             };
         }
         let kind = "ZIP";

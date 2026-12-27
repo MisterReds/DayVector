@@ -23,6 +23,8 @@ mod context_picker;
 mod proposal;
 #[cfg(any(target_os = "android", test))]
 mod document;
+#[cfg(any(target_os = "android", test))]
+mod clip;
 #[cfg(any(target_os = "android", all(target_os="linux", test)))]
 mod file_source;
 

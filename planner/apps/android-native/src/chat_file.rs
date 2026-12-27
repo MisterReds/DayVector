@@ -334,6 +334,9 @@ fn read_uri(env: &mut JNIEnv, a: &JObject, uri: &JObject) -> Result<Reader> {
                     }.into())),
                 };
                 if stopped.load(Ordering::Acquire){return Ok(Err("Чтение отменено.".into()))}
+                if crate::clip::supported(&label,&mime){
+                    return Ok(super::video::extract(&mut env,&file,&stopped,started+Duration::from_secs(84)));
+                }
                 Ok(Document::open(
                     &label,
                     &mime,

@@ -152,46 +152,46 @@ impl Photo {
         worker(env, move |env| {
             let bitmap = apply(env, &full, crop)?;
             let (w, h) = dimensions(env, &bitmap)?;
-            let format = env
-                .get_static_field(
-                    "android/graphics/Bitmap$CompressFormat",
-                    "JPEG",
-                    "Landroid/graphics/Bitmap$CompressFormat;",
-                )?
-                .l()?;
-            for quality in [90, 80, 68] {
-                let data = env.new_object("java/io/ByteArrayOutputStream", "()V", &[])?;
-                if !env
-                    .call_method(
-                        &bitmap,
-                        "compress",
-                        "(Landroid/graphics/Bitmap$CompressFormat;ILjava/io/OutputStream;)Z",
-                        &[
-                            JValue::Object(&format),
-                            JValue::Int(quality),
-                            JValue::Object(&data),
-                        ],
-                    )?
-                    .z()?
-                {
-                    return Err(BAD.into());
-                }
-                let size = env.call_method(&data, "size", "()I", &[])?.i()? as usize;
-                if size > crate::document::LIMIT {
-                    continue;
-                }
-                let bytes =
-                    JByteArray::from(env.call_method(&data, "toByteArray", "()[B", &[])?.l()?);
-                let raw = env.convert_byte_array(&bytes)?;
-                let mut doc = Document::single(
-                    &format!("Снимок {w}×{h}.jpg"),
-                    "image/jpeg",
-                    raw,
-                )?;
-                doc.captured = true;
-                return Ok(doc);
-            }
-            Err(BAD.into())
+            let raw = jpeg(env, &bitmap, crate::document::LIMIT)?;
+            let mut doc = Document::single(&format!("Снимок {w}×{h}.jpg"), "image/jpeg", raw)?;
+            doc.captured = true;
+            Ok(doc)
         })
     }
+}
+
+/// Generate fresh JPEG bytes. Never forward source metadata.
+pub(super) fn jpeg(env: &mut JNIEnv, bitmap: &JObject, limit: usize) -> Result<Vec<u8>> {
+    let format = env
+        .get_static_field(
+            "android/graphics/Bitmap$CompressFormat",
+            "JPEG",
+            "Landroid/graphics/Bitmap$CompressFormat;",
+        )?
+        .l()?;
+    for quality in [90, 80, 68] {
+        let data = env.new_object("java/io/ByteArrayOutputStream", "()V", &[])?;
+        if !env
+            .call_method(
+                bitmap,
+                "compress",
+                "(Landroid/graphics/Bitmap$CompressFormat;ILjava/io/OutputStream;)Z",
+                &[
+                    JValue::Object(&format),
+                    JValue::Int(quality),
+                    JValue::Object(&data),
+                ],
+            )?
+            .z()?
+        {
+            return Err(BAD.into());
+        }
+        let size = env.call_method(&data, "size", "()I", &[])?.i()? as usize;
+        if size > limit {
+            continue;
+        }
+        let bytes = JByteArray::from(env.call_method(&data, "toByteArray", "()[B", &[])?.l()?);
+        return Ok(env.convert_byte_array(&bytes)?);
+    }
+    Err(BAD.into())
 }

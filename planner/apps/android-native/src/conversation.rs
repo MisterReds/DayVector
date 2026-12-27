@@ -28,6 +28,17 @@ impl Draft {
             [one, rest @ ..] => format!("{} · ещё {}", one.title, rest.len()),
         };
         match &self.file {
+            Some(f) if f.archive.as_ref().is_some_and(|b| b.is_video()) => {
+                let mut caption=f.label.clone();
+                if let Some(bundle)=&f.archive {
+                    let at=bundle.files.iter().zip(&bundle.selected).filter_map(|(frame,checked)|{
+                        checked.then_some(frame.label.trim_start_matches("Кадр около "))
+                    }).collect::<Vec<_>>();
+                    if !at.is_empty(){caption=format!("Кадры ≈ {}",at.join(", "));}
+                }
+                if !items.is_empty(){caption.push_str(" · ");caption.push_str(&items);}
+                caption
+            }
             Some(f) if items.is_empty() => f.label.clone(),
             Some(f) => format!("{} · {}", f.label, items),
             None => items,

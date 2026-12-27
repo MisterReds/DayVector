@@ -2,6 +2,8 @@
 mod back;
 #[path = "camera_ndk.rs"]
 mod camera_ndk;
+#[path = "video.rs"]
+mod video;
 #[path = "camera_image.rs"]
 mod camera_image;
 #[path = "vault_file.rs"]

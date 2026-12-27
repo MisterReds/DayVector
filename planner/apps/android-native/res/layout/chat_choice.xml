@@ -3,6 +3,10 @@
     android:orientation="vertical" android:paddingBottom="8dp">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
         android:orientation="vertical" android:background="@drawable/chat_tile" android:paddingHorizontal="8dp">
+        <ImageView android:id="@+id/chat_frame" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:maxHeight="220dp" android:adjustViewBounds="true"
+            android:paddingTop="8dp" android:scaleType="fitCenter" android:importantForAccessibility="no"
+            android:visibility="gone" />
         <CheckBox android:id="@+id/chat_check" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:padding="12dp" android:minHeight="56dp" android:buttonTint="#087567"
             android:textColor="@color/planner_text" android:textSize="16sp" android:lineSpacingExtra="3dp"/>

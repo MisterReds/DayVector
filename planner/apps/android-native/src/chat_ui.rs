@@ -1148,6 +1148,8 @@ impl Views {
                 outcome
             } else if s.active && archive.is_some_and(|a| a.database) {
                 "«Импорт» перенесёт задачи на телефон после подтверждения. «Обзор» покажет сводку."
+            } else if s.active && archive.is_some_and(|a|a.is_video()) {
+                "OpenAI увидит только отмеченные кадры. Видео и звук останутся на устройстве."
             } else if s.active && archive.is_some() {
                 "Открой «Состав», чтобы выбрать данные для OpenAI."
             } else if s.active && with_file {
@@ -1482,13 +1484,17 @@ impl Ui {
             Panel::ConfirmLogout=>("Выйти из ChatGPT?","Переписка, черновик и все поручения удалятся. Для следующего разговора понадобится вход через браузер."),
             Panel::Archive|Panel::Attach=>{
                 let mut items = Vec::new();
+                let mut previews=Vec::new();
                 let heading = if panel == Panel::Archive {
                     let Some(bundle)=s.draft.file.as_ref().and_then(|d| d.archive.as_ref()) else {return Ok(());};
                     for (file,&selected) in bundle.files.iter().zip(&bundle.selected) {
                         if file.source.is_some(){continue;}
+                        previews.push(file.frame());
                         items.push((Item {key:String::new(),title:file.label.clone(),text:file.preview(),targets:vec![]},selected));
                     }
-                    let note=if bundle.database {
+                    let note=if bundle.is_video() {
+                        "Выбери кадры для OpenAI. Время примерное. Остальные события и звук не передаются."
+                    } else if bundle.database {
                         "Агент сам выбирает нужные строки. При отправке вопроса OpenAI получит структуру доступных таблиц и результаты запросов. Крестик отключает базу. Дополнительные файлы отправляются целиком только при выборе."
                     } else {
                         "OpenAI получит отмеченные файлы целиком, включая метаданные. До 5 МБ, из них до 1 МБ текста."
@@ -1501,15 +1507,20 @@ impl Ui {
                         }
                         if !items.is_empty(){info.push_str("\n\nДругие файлы в архиве");}
                         "Состав базы"
-                    } else {"Состав ZIP"}
+                    } else if bundle.is_video() {"Кадры видео"} else {"Состав ZIP"}
                 } else {
                     items=v.render_choices(env,a,&mut self.clicks)?;
                     info=if v.choices.list.is_empty(){empty_hint.into()}else{"В запрос попадут только отмеченные строки.".into()};
                     "К сообщению"
                 };
-                for (item,selected) in items {
+                for (index,(item,selected)) in items.into_iter().enumerate() {
                     env.with_local_frame(32,|env|->Result<()>{
                         let row=inflate(env,a,"chat_choice")?;
+                        if let Some(Some(bytes))=previews.get(index) {
+                            let target=view(env,a,&row,"chat_frame")?;
+                            super::super::video::preview(env,&target,bytes)?;
+                            visible(env,&target,true)?;
+                        }
                         let check=named_ref(env,a,&row,"chat_check")?;
                         let toggle=named_ref(env,a,&row,"chat_expand")?;
                         set_bool(env,check.as_obj(),"setChecked",selected)?;
