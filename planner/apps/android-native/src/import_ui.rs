@@ -15,11 +15,18 @@ type R<T> = std::result::Result<T, &'static str>;
 const STORAGE: &str = "Не удалось открыть хранилище на телефоне.";
 pub(super) fn preview(doc: &Document, stop: &AtomicBool, path: &Path) -> R<Batch> {
     let db = Store::open(path).map_err(|_| STORAGE)?;
+    if let Some(raw) = doc.list_text() {
+        let text = planner_local_store::PortableImport::preview_lines(raw)
+            .map_err(|_| "Не удалось прочитать список. Выбери TXT с одной задачей на строку.")?;
+        let mut batch = Batch::from_list(&text)?.compare(&db)?;
+        batch.preview = format!("{}\n{}", doc.label, batch.preview);
+        return Ok(batch);
+    }
     let archive = doc
         .archive
         .as_ref()
         .filter(|d| d.database)
-        .ok_or("Выбери SQLite, ZIP с базой или JSON из «Все строки» DayVector.")?;
+        .ok_or("Выбери TXT, SQLite, ZIP с базой или JSON из «Все строки» DayVector.")?;
     let mut batch = Batch::prepare_local(&doc.tables().collect::<Vec<_>>(), stop, |s| {
         time::parse(s).ok().flatten()
     })?
@@ -108,6 +115,24 @@ fn caption(r: &Receipt) -> String {
     )
 }
 impl Ui {
+    pub(super) fn transfer_list(
+        &mut self,
+        env: &mut JNIEnv,
+        a: &JObject,
+        store: &Store,
+        list: planner_local_store::PortableImport,
+    ) -> Result<()> {
+        let path = self.private_dir.join("planner.sqlite3");
+        self.import = Screen {
+            status: "Сверяю строки с задачами на телефоне…".into(),
+            work: Some(Work::start(false, move |_| {
+                let db = Store::open(&path).map_err(|_| STORAGE)?;
+                Batch::from_list(&list)?.compare(&db).map(Response::Ready)
+            })?),
+            ..Default::default()
+        };
+        self.push_page(env, a, store, Page::Import)
+    }
     pub(super) fn build_import(
         &mut self,
         env: &mut JNIEnv,
@@ -142,7 +167,7 @@ impl Ui {
             };
             ("Результат импорта",format!("{}\n\nИзменятся только задачи из этого переноса. Если после него были правки или появились подзадачи, групповое действие остановится.\n\nКорзина не удаляет записи с домашнего сервера. При обмене через папку её состояние передаётся.",caption(r)),label.to_owned())
         } else {
-            ("Импорт задач","Выбери базу SQLite, ZIP с базой или JSON с таблицами из DayVector. Приложение найдёт задачи на телефоне и покажет, что можно перенести. Вход в ChatGPT не нужен.".into(),String::new())
+            ("Импорт задач","Выбери список TXT, базу SQLite, ZIP с базой или JSON с таблицами из DayVector. Приложение найдёт задачи на телефоне и покажет, что можно перенести. Вход в ChatGPT не нужен.".into(),String::new())
         };
         let status = s.status.clone();
         for (id, t, visible_) in [
@@ -285,7 +310,7 @@ impl Ui {
             return Ok(());
         }
         let s = &mut self.import;
-        if let Some(result) = s.file.as_ref().and_then(|f| f.take(env,a)) {
+        if let Some(result) = s.file.as_ref().and_then(|f| f.take(env, a)) {
             s.file = None;
             match result {
                 chat_file::Outcome::Cancelled => s.finish("Выбор отменён. Задачи не изменены."),

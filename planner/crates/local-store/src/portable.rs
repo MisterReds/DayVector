@@ -427,6 +427,9 @@ impl Store {
         Store(db).export_portable()
     }
 
+    /// UI availability only. Restore checks the condition again inside its transaction.
+    pub fn can_restore_portable(&self)->StoreResult<bool>{ is_fresh(&self.0) }
+
     /// Restoring is explicit and offline-only. Never merge over a live replica.
     pub fn import_portable(&mut self, preview: &PortableImport) -> StoreResult<PortableCounts> {
         let tx = self

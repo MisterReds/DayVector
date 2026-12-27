@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 const JSON: &str = "application/json";
@@ -42,15 +42,6 @@ pub enum Format {
     Snapshot,
     Text,
 }
-impl Format {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Snapshot => "Архив DayVector (JSON)",
-            Self::Text => "Список задач (TXT, UTF-8)",
-        }
-    }
-}
-
 pub struct Import {
     result: Receiver<std::result::Result<(Format, PortableImport), &'static str>>,
     cancelled: GlobalRef,
@@ -112,11 +103,16 @@ impl Import {
             _ => return Ok(None),
         };
         verify_grant(env, activity, &intent, &uri)?;
-        Self::from_uri(env,activity,&uri,format).map(Some)
+        Self::from_uri(env, activity, &uri, format).map(Some)
     }
-    pub(super) fn from_uri(env:&mut JNIEnv, activity:&JObject, uri:&JObject,format:Format)->Result<Self>{
-        let cache=cache_dir(env,activity)?;
-        let deadline=Instant::now()+Duration::from_secs(9);
+    pub(super) fn from_uri(
+        env: &mut JNIEnv,
+        activity: &JObject,
+        uri: &JObject,
+        format: Format,
+    ) -> Result<Self> {
+        let cache = cache_dir(env, activity)?;
+        let deadline = Instant::now() + Duration::from_secs(9);
         let cancel = env.new_object("android/os/CancellationSignal", "()V", &[])?;
         let cancelled = env.new_global_ref(cancel)?;
         let worker_cancel = cancelled.clone();
@@ -130,6 +126,13 @@ impl Import {
             let _guard = guard;
             let parsed = (|| -> Result<PortableImport> {
                 let mut env = vm.attach_current_thread()?;
+                if matches!(format,Format::Text) {
+                    let name=super::chat_file::name(&mut env,r.as_obj(),uri.as_obj()).unwrap_or_default();
+                    let _=env.exception_clear();
+                    if name.rsplit_once('.').is_some_and(|(_,s)| matches!(s.to_ascii_lowercase().as_str(),"json"|"jsonl"|"dvmod"|"sqlite"|"zip"|"dvault")){
+                        return Err("Expected a plain text list".into());
+                    }
+                }
                 let mode = env.new_string("r")?;
                 let desc = env.call_method(
                     r.as_obj(), "openFileDescriptor",
@@ -208,7 +211,12 @@ pub fn export_supported(env: &mut JNIEnv<'_>) -> Result<bool> {
         >= 29)
 }
 
-pub struct Export(Receiver<std::result::Result<(), &'static str>>);
+#[derive(Clone)]
+pub struct Saved {
+    pub name: String,
+    pub uri: GlobalRef,
+}
+pub struct Export(Receiver<std::result::Result<Saved, &'static str>>);
 impl Export {
     /// Called only after a separate confirmation of the public local location.
     pub fn begin(env: &mut JNIEnv<'_>, activity: &JObject<'_>, db: PathBuf) -> Result<Self> {
@@ -224,20 +232,20 @@ impl Export {
             .name("dayvector-save-copy".into())
             .spawn(move || {
                 let _guard = guard;
-                let result = (|| -> Result<()> {
+                let result = (|| -> Result<Saved> {
                     // Open the live store read-only for export; no migrations or chmod.
                     let data = Store::export_existing_portable(&db)?;
                     let mut env = vm.attach_current_thread()?;
                     write_download(&mut env, r.as_obj(), &data)
                 })();
                 let _ = sender.send(result.map_err(|_| {
-                    "Копия не сохранена. Проверь свободное место; лимит архива 8 МБ."
+                    "Копия не сохранена. Проверь свободное место. Лимит архива 8 МБ."
                 }));
             })?;
         Ok(Self(receiver))
     }
 
-    pub fn poll(&self) -> Option<std::result::Result<(), &'static str>> {
+    pub fn poll(&self) -> Option<std::result::Result<Saved, &'static str>> {
         match self.0.try_recv() {
             Ok(outcome) => Some(outcome),
             Err(TryRecvError::Disconnected) => Some(Err("Создание копии прервано.")),
@@ -276,19 +284,26 @@ fn pending(env: &mut JNIEnv<'_>, values: &JObject<'_>, yes: bool) -> Result<()> 
     Ok(())
 }
 
-fn write_download(env: &mut JNIEnv<'_>, resolver: &JObject<'_>, bytes: &[u8]) -> Result<()> {
-    let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    save_json(env, resolver, &format!("dayvector-{at}.json"), |file| {
-        Ok(file.write_all(bytes)?)
-    })
-}
-pub(super) fn save_json(
-    env: &mut JNIEnv<'_>,
-    resolver: &JObject<'_>,
-    name: &str,
-    write: impl FnOnce(&mut File) -> Result<()>,
-) -> Result<()> {
-    save_download(env, resolver, name, JSON, write).map(|_| ())
+fn write_download(env: &mut JNIEnv<'_>, resolver: &JObject<'_>, bytes: &[u8]) -> Result<Saved> {
+    let at = super::time::now();
+    let stamp = super::time::format(at)?.replace(' ', "-").replace(':', "");
+    let name = format!("dayvector-{stamp}{:02}.json", at.rem_euclid(60));
+    let uri = save_download(
+        env,
+        resolver,
+        &name,
+        JSON,
+        |file| Ok(file.write_all(bytes)?),
+    )?;
+    // Android may give the completed download a suffix in case of a collision.
+    let name = match super::chat_file::name(env, resolver, uri.as_obj()) {
+        Ok(actual) if !actual.is_empty() => actual,
+        _ => {
+            let _ = env.exception_clear();
+            name
+        }
+    };
+    Ok(Saved { name, uri })
 }
 pub(super) fn save_text(
     env: &mut JNIEnv<'_>,
@@ -397,10 +412,16 @@ pub(super) fn save_download(
     Ok(env.new_global_ref(uri)?)
 }
 
-pub(super) fn cache_dir(env:&mut JNIEnv,activity:&JObject)->Result<PathBuf>{
-    let dir = env.call_method(activity, "getCacheDir", "()Ljava/io/File;", &[])?.l()?;
-    let path = env.call_method(&dir,"getAbsolutePath","()Ljava/lang/String;",&[])?.l()?;
-    Ok(PathBuf::from(string(env,path)?.ok_or("Нет временной папки.")?))
+pub(super) fn cache_dir(env: &mut JNIEnv, activity: &JObject) -> Result<PathBuf> {
+    let dir = env
+        .call_method(activity, "getCacheDir", "()Ljava/io/File;", &[])?
+        .l()?;
+    let path = env
+        .call_method(&dir, "getAbsolutePath", "()Ljava/lang/String;", &[])?
+        .l()?;
+    Ok(PathBuf::from(
+        string(env, path)?.ok_or("Нет временной папки.")?,
+    ))
 }
 
 pub(super) fn verify_grant(
@@ -438,13 +459,20 @@ pub(super) fn verify_grant(
 
 // DocumentsUI can serve one explicitly picked item from a cloud provider.
 // Unsolicited VIEW/SEND intents must still pass the authority allowlist above.
-pub(super) fn verify_selection(env:&mut JNIEnv,activity:&JObject,intent:&JObject,uri:&JObject)->Result<()>{
-    if uri.is_null() || !env.is_instance_of(uri,"android/net/Uri")?{
-        return Err("Не выбран документ.".into())
+pub(super) fn verify_selection(
+    env: &mut JNIEnv,
+    activity: &JObject,
+    intent: &JObject,
+    uri: &JObject,
+) -> Result<()> {
+    if uri.is_null() || !env.is_instance_of(uri, "android/net/Uri")? {
+        return Err("Не выбран документ.".into());
     }
-    let scheme=env.call_method(uri,"getScheme","()Ljava/lang/String;",&[])?.l()?;
-    if string(env,scheme)?.as_deref()!=Some("content"){
-        return Err("Нужен доступ к документу из системного диалога.".into())
+    let scheme = env
+        .call_method(uri, "getScheme", "()Ljava/lang/String;", &[])?
+        .l()?;
+    if string(env, scheme)?.as_deref() != Some("content") {
+        return Err("Нужен доступ к документу из системного диалога.".into());
     }
     let pid = env
         .call_static_method("android/os/Process", "myPid", "()I", &[])?

@@ -26,6 +26,7 @@ pub struct Document {
     pub source: Option<Arc<Table>>,
     pub captured: bool,
     frame_ms: Option<u64>,
+    list_source: bool,
 }
 fn label(name: &str, fallback: &str, size: usize) -> String {
     format!(
@@ -148,6 +149,7 @@ impl Document {
             source: None,
             captured: false,
             frame_ms: None,
+            list_source: false,
         })
     }
     pub fn is_export(&self) -> bool {
@@ -186,6 +188,7 @@ impl Document {
                 source: None,
                 captured: false,
                 frame_ms: None,
+                list_source: false,
             });
         }
         let zip = ext == "zip"
@@ -214,6 +217,7 @@ impl Document {
                 source: None,
                 captured: false,
                 frame_ms: None,
+                list_source: false,
             })
         } else {
             if size > LIMIT {
@@ -346,6 +350,7 @@ impl Document {
             source: None,
             captured: false,
             frame_ms: None,
+            list_source: ext == "txt" && suffix == "txt",
         })
     }
     pub fn video(duration: u64, frames: Vec<(u64, Vec<u8>)>) -> Result<Self, &'static str> {
@@ -381,6 +386,7 @@ impl Document {
             source: None,
             captured: false,
             frame_ms: None,
+            list_source: false,
         })
     }
     pub fn frame(&self) -> Option<&[u8]> {
@@ -401,6 +407,7 @@ impl Document {
             source: Some(Arc::new(t)),
             captured: false,
             frame_ms: None,
+            list_source: false,
         }
     }
     pub fn tables(&self) -> impl Iterator<Item = &Table> {
@@ -440,6 +447,9 @@ impl Document {
     }
     pub fn len(&self) -> usize {
         self.data.len()
+    }
+    pub fn list_text(&self) -> Option<&[u8]> {
+        self.list_source.then_some(self.data.as_ref())
     }
     pub fn is_text(&self) -> bool {
         self.mime.starts_with("text/") || self.mime == "application/json"
@@ -489,6 +499,24 @@ impl Document {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn task_list_uses_the_original_suffix_not_the_short_display_name() {
+        let title = format!("{} · actions.TXT", "A".repeat(160));
+        assert!(Document::single(&title, "text/plain", b"item".to_vec())
+            .unwrap()
+            .list_text()
+            .is_some());
+        assert!(Document::single("p.md", "text/plain", b"item".to_vec())
+            .unwrap()
+            .list_text()
+            .is_none());
+        assert!(
+            Document::single("p.txt", "application/json", b"{}".to_vec())
+                .unwrap()
+                .list_text()
+                .is_none()
+        );
+    }
     #[test]
     fn video_is_a_one_shot_selection_without_movie_or_audio() {
         let mut doc = Document::video(

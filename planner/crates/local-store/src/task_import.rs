@@ -249,6 +249,63 @@ fn hierarchy(rows: &mut [Row], stats: &mut Stats) -> Vec<usize> {
     order
 }
 impl Batch {
+    /// Explicit TXT selection. Preview as new Inbox items, including in a
+    /// non-empty store. The file's line order and multiplicity are significant.
+    pub fn from_list(lines: &super::PortableImport) -> R<Self> {
+        let mut hash = Context::new(&SHA256);
+        hash.update(b"dayvector-text-lines-v1\0");
+        let mut rows = Vec::new();
+        for text in lines.titles() {
+            hash.update(&(text.len() as u64).to_le_bytes());
+            hash.update(text.as_bytes());
+            rows.push(Row {
+                title: Title::parse(text).map_err(|_| "Проверь длину строк в списке.")?,
+                body: String::new(),
+                done: false,
+                deadline: None,
+                block: None,
+                labels: Labels::default(),
+                source_id: None,
+                parent_key: None,
+                parent: None,
+            });
+        }
+        if rows.is_empty() {
+            return Err("Список пуст.");
+        }
+        let skipped = lines.counts().skipped_blank_lines;
+        let mut preview = format!(
+            "Список TXT · задач {}\nПустых строк {skipped}\n\n",
+            rows.len()
+        );
+        for row in rows.iter().take(5) {
+            let title: String = row
+                .title
+                .as_str()
+                .chars()
+                .take(80)
+                .map(|c| {
+                    if c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                    {
+                        '�'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            preview.push_str(&format!("• {title}\n"));
+        }
+        preview.push_str("\nНовые задачи попадут во «Входящие». Даты останутся текстом. Совпадения по названию и описанию пропустим. При подключении к домашнему серверу изменения попадут в очередь.");
+        Ok(Self {
+            source: "Список TXT".into(),
+            order: (0..rows.len()).collect(),
+            rows,
+            fingerprint: hash.finish().as_ref().try_into().map_err(|_| ERR)?,
+            skipped,
+            expected: None,
+            preview,
+        })
+    }
     pub fn prepare(tables: &[&Table], stop: &AtomicBool) -> R<Self> {
         Self::prepare_local(tables, stop, fields::utc)
     }

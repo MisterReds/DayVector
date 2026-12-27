@@ -293,3 +293,31 @@ fn small_day_gets_only_recent_misses_but_the_counter_includes_the_full_day() {
     assert!(db.missed_summary(2100, span).unwrap().1.is_empty());
     assert_eq!(db.deadlines(span).unwrap().len(), 7);
 }
+
+#[test]
+fn txt_merges_into_a_populated_store_and_undo_never_touch_existing_entries() {
+    use planner_local_store::PortableImport;
+    let list = PortableImport::preview_lines(
+        "Поездка\r\n\r\nПроверить маршрут\r\nВыход в 07:15".as_bytes(),
+    )
+    .unwrap();
+    let mut store = db();
+    assert!(store.can_restore_portable().unwrap());
+    let existing = store.save_card(add("Поездка", None)).unwrap().task;
+    assert!(!store.can_restore_portable().unwrap());
+    let import = Batch::from_list(&list).unwrap().compare(&store).unwrap();
+    assert_eq!(import.to_add(), 2);
+    assert_eq!(store.tasks().unwrap().len(), 1);
+    assert_eq!(import.apply(&mut store).unwrap(), (2, 1));
+    let a = import.receipt(&store).unwrap().unwrap();
+    assert_eq!((a.skipped, a.existing), (1, 1));
+    let copy =
+        PortableImport::preview_lines("Поездка\nПроверить маршрут\nВыход в 07:15\n".as_bytes())
+            .unwrap();
+    let again = Batch::from_list(&copy).unwrap().compare(&store).unwrap();
+    assert_eq!(again.to_add(), 0);
+    assert_eq!(a, again.receipt(&store).unwrap().unwrap());
+    store.set_import_trash(&a).unwrap();
+    assert_eq!(store.hidden_tasks().unwrap().len(), 2);
+    assert!(store.tasks().unwrap().iter().any(|t| t.id == existing.id));
+}

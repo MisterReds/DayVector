@@ -590,7 +590,7 @@ impl Ui {
                 next.bind(env, a, &root, "data_transfer", Action::Push(Page::Transfer))?;
                 next.build_sync(env, a, &root, store)?;
             } else if page == Page::Transfer {
-                next.build_transfer(env, a, &root)?;
+                next.build_transfer(env, a, &root,store)?;
             } else if page == Page::Conflicts {
                 next.build_conflicts(env, a, &root, store)?;
             } else if page == Page::Mods {

@@ -1,5 +1,5 @@
 use super::super::{portable_file, Result};
-use super::{set_text, view, visible, Action, Page, Ui};
+use super::{button_text, set_text, view, visible, Action, Page, Ui};
 use jni::{objects::JObject, JNIEnv};
 use planner_local_store::{PortableImport, Store};
 use std::rc::Rc;
@@ -8,7 +8,8 @@ use std::rc::Rc;
 pub(super) struct Transfer {
     read: Option<Rc<portable_file::Import>>,
     save: Option<Rc<portable_file::Export>>,
-    preview: Option<(portable_file::Format, Rc<PortableImport>)>,
+    last: Option<portable_file::Saved>,
+    preview: Option<Rc<PortableImport>>,
     ask_export: bool,
     status: String,
 }
@@ -16,6 +17,7 @@ pub(super) struct Transfer {
 #[derive(Clone, Copy)]
 pub(super) enum TransferAction {
     PreviewExport,
+    CheckSaved,
     Export,
     Restore,
     Cancel,
@@ -51,6 +53,7 @@ fn sample_titles(preview: &PortableImport) -> String {
 
 impl Ui {
     pub fn receive_transfer(&mut self, input: std::result::Result<portable_file::Import, String>) {
+        let last = self.transfer.last.take();
         self.transfer = match input {
             Ok(reader) => Transfer {
                 read: Some(Rc::new(reader)),
@@ -62,6 +65,7 @@ impl Ui {
                 ..Transfer::default()
             },
         };
+        self.transfer.last = last;
     }
 
     pub fn close_transfer(&self, env: &mut JNIEnv<'_>) {
@@ -86,34 +90,44 @@ impl Ui {
         env: &mut JNIEnv<'_>,
         activity: &JObject<'_>,
         root: &JObject<'_>,
+        store: &Store,
     ) -> Result<()> {
         let api_supported = portable_file::export_supported(env)?;
         let idle = self.transfer.read.is_none()
             && self.transfer.save.is_none()
             && self.transfer.preview.is_none()
             && !self.transfer.ask_export;
-        for (id,format) in [("transfer_json",portable_file::Format::Snapshot),("transfer_txt",portable_file::Format::Text)] {
-            let btn=view(env,activity,root,id)?;
-            visible(env,&btn,idle)?;
-            if idle {self.bind(env,activity,root,id,Action::ChooseLocal(super::local_pick_ui::Kind::Data(format)))?;}
-        }
-        let notice = if let Some((format, preview)) = &self.transfer.preview {
-            let counts = preview.counts();
-            let mut message = format!(
-                "{}\nЗадач: {} · Подзадач: {} · Дедлайнов: {}\nБлоков: {} · Пунктов чек-листа: {} · Значений модов: {}\nПропущено пустых строк: {}",
-                format.label(), counts.tasks, counts.children, counts.deadlines, counts.blocks,
-                counts.checklist, counts.mod_values, counts.skipped_blank_lines,
-            );
-            if matches!(format, portable_file::Format::Text) {
-                message.push_str("\nДаты внутри строк остаются текстом.");
-            } else {
-                message.push_str(&format!(
-                    "\nЗаписей базы знаний: {}. Доступ для ИИ сброшен. Восстановленные моды выключены. Подключение к серверу не переносится.", counts.knowledge),
-                );
+        let intro = view(env, activity, root, "transfer_intro")?;
+        visible(env, &intro, idle)?;
+        for (id, format) in [
+            ("transfer_json", portable_file::Format::Snapshot),
+            ("transfer_txt", portable_file::Format::Text),
+        ] {
+            let btn = view(env, activity, root, id)?;
+            visible(env, &btn, idle)?;
+            if idle {
+                self.bind(
+                    env,
+                    activity,
+                    root,
+                    id,
+                    Action::ChooseLocal(super::local_pick_ui::Kind::Data(format)),
+                )?;
             }
+        }
+        let ready = self.transfer.preview.is_some()
+            && self.sync_job.is_none()
+            && matches!(
+                self.private_dir.join("sync-connection.json").try_exists(),
+                Ok(false)
+            )
+            && store.can_restore_portable().unwrap_or(false);
+        let notice = if let Some(preview) = &self.transfer.preview {
+            let counts = preview.counts();
+            let mut message=format!("Копия DayVector · JSON\nЗадач {} · подзадач {}\nСроков {} · блоков {}\nПунктов чек-листов {}\nСохранённых значений модов {}\nЗаписей базы знаний {}\n\nПосле восстановления доступ к записям для ИИ и моды будут выключены. Подключение к серверу не переносится.",counts.tasks,counts.children,counts.deadlines,counts.blocks,counts.checklist,counts.mod_values,counts.knowledge);
             message.push_str("\n\n");
             message.push_str(&sample_titles(preview));
-            message.push_str("\n\nИмпорт возможен только в пустой планировщик без синхронизации.");
+            message.push_str(if ready {"\n\nДанные будут добавлены в пустой планировщик."}else{"\n\nПроверка пройдена. Для восстановления нужна пустая база без подключения к серверу."});
             message
         } else if self.transfer.ask_export {
             "Сохранить незашифрованную копию задач и всех записей базы знаний, включая архив, в общую папку «Загрузки / DayVector»? Токены и настройки синхронизации не попадут в файл. Храни его в безопасном месте.".into()
@@ -129,6 +143,11 @@ impl Ui {
 
         for (id, show, action) in [
             (
+                "transfer_check",
+                idle && self.transfer.last.is_some(),
+                TransferAction::CheckSaved,
+            ),
+            (
                 "transfer_export_preview",
                 idle && api_supported,
                 TransferAction::PreviewExport,
@@ -138,11 +157,7 @@ impl Ui {
                 self.transfer.ask_export,
                 TransferAction::Export,
             ),
-            (
-                "transfer_restore",
-                self.transfer.preview.is_some(),
-                TransferAction::Restore,
-            ),
+            ("transfer_restore", ready, TransferAction::Restore),
             (
                 "transfer_cancel",
                 self.transfer.ask_export
@@ -153,6 +168,9 @@ impl Ui {
         ] {
             let button = view(env, activity, root, id)?;
             visible(env, &button, show)?;
+            if id == "transfer_cancel" && self.transfer.preview.is_some() && !ready {
+                button_text(env, &button, "Закрыть")?;
+            }
             if show {
                 self.bind(env, activity, root, id, Action::Transfer(action))?;
             }
@@ -168,11 +186,28 @@ impl Ui {
         action: TransferAction,
     ) -> Result<()> {
         match action {
+            TransferAction::CheckSaved => {
+                if let Some(last) = &self.transfer.last {
+                    match portable_file::Import::from_uri(
+                        env,
+                        activity,
+                        last.uri.as_obj(),
+                        portable_file::Format::Snapshot,
+                    ) {
+                        Ok(file) => self.receive_transfer(Ok(file)),
+                        Err(_) => {
+                            let _ = env.exception_clear();
+                            self.transfer.status="Не удалось снова открыть файл. Проверь папку «Загрузки / DayVector».".into();
+                        }
+                    }
+                }
+            }
             TransferAction::PreviewExport => {
                 self.transfer.ask_export = true;
             }
             TransferAction::Export if self.transfer.ask_export => {
                 self.transfer.ask_export = false;
+                self.transfer.last = None;
                 self.transfer.status = match portable_file::Export::begin(
                     env,
                     activity,
@@ -191,7 +226,7 @@ impl Ui {
                 };
             }
             TransferAction::Restore => {
-                if let Some((_, preview)) = self.transfer.preview.take() {
+                if let Some(preview) = self.transfer.preview.take() {
                     // A previously saved connection config can survive a failed
                     // activation; do not restore into that existing sync setup.
                     self.transfer.status = if self.sync_job.is_some()
@@ -213,8 +248,14 @@ impl Ui {
                 }
             }
             TransferAction::Cancel => {
+                let checked = self.transfer.preview.is_some();
                 self.clear_transfer_preview(env);
-                self.transfer.status = "Операция отменена. Данные не изменились.".into();
+                self.transfer.status = if checked {
+                    "Просмотр закрыт. Данные не изменились."
+                } else {
+                    "Операция отменена. Данные не изменились."
+                }
+                .into();
             }
             _ => return Ok(()),
         }
@@ -230,9 +271,10 @@ impl Ui {
         if let Some(outcome) = self.transfer.save.as_ref().and_then(|job| job.poll()) {
             self.transfer.save = None;
             self.transfer.status = match outcome {
-                Ok(()) => {
-                    "Копия сохранена: «Файлы → Загрузки → DayVector». Найди файл dayvector-….json."
-                        .into()
+                Ok(saved) => {
+                    let message = format!("Сохранено в Загрузки / DayVector\n{}", saved.name);
+                    self.transfer.last = Some(saved);
+                    message
                 }
                 Err(why) => why.into(),
             };
@@ -244,9 +286,13 @@ impl Ui {
             self.transfer.read = None;
             if self.page == Page::Transfer {
                 match outcome {
-                    Ok((format, parsed)) => {
+                    Ok((portable_file::Format::Text, parsed)) => {
                         self.transfer.status.clear();
-                        self.transfer.preview = Some((format, Rc::new(parsed)));
+                        return self.transfer_list(env, activity, store, parsed);
+                    }
+                    Ok((portable_file::Format::Snapshot, parsed)) => {
+                        self.transfer.status.clear();
+                        self.transfer.preview = Some(Rc::new(parsed));
                     }
                     Err(why) => self.transfer.status = why.into(),
                 }
