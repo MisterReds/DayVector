@@ -44,8 +44,29 @@ fn folded(s: &str) -> String {
 fn note_hit(body: &str, query: &str) -> Option<ListHit> {
     let text = folded(body);
     let start = text.find(query)?;
-    // Unicode case conversion need not preserve byte offsets.
-    let skip = text[..start].chars().count().saturating_sub(22);
+    // One source character can produce several lower-case characters (İ).
+    let mut before = text[..start].chars().count();
+    let hit = body
+        .chars()
+        .take_while(|c| {
+            let n = c.to_lowercase().count();
+            if before < n {
+                return false;
+            }
+            before -= n;
+            true
+        })
+        .count();
+    let mut skip = hit.saturating_sub(22);
+    if skip > 0 {
+        // Trim stray separators only in the cropped prefix, never in the match.
+        skip += body
+            .chars()
+            .skip(skip)
+            .take(hit - skip)
+            .take_while(|c| c.is_whitespace() || ".,:;!?…".contains(*c))
+            .count();
+    }
     let mut chars = body.chars().skip(skip);
     let snippet: String = chars.by_ref().take(80).collect();
     let mut snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");

@@ -2,6 +2,26 @@
 use std::collections::HashSet;
 use url::{Position, Url};
 
+pub const PAGE_SIZE: usize = 3;
+
+pub fn next_caption(offset: usize, total: usize) -> Option<String> {
+    if total <= PAGE_SIZE {
+        return None;
+    }
+    let next = offset + PAGE_SIZE;
+    Some(if next >= total {
+        "К первым ссылкам".to_owned()
+    } else if next + 1 == total {
+        format!("Ещё одна ссылка · {total} из {total}")
+    } else {
+        format!(
+            "Ещё ссылки · {}–{} из {total}",
+            next + 1,
+            (next + PAGE_SIZE).min(total)
+        )
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteLink {
     pub url: String,
@@ -99,6 +119,16 @@ pub fn extract(note: &str) -> Vec<NoteLink> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn link_pages_distinguish_a_single_remaining_item_from_a_range() {
+        assert_eq!(next_caption(0, 3), None);
+        assert_eq!(next_caption(0, 4).unwrap(), "Ещё одна ссылка · 4 из 4");
+        assert_eq!(next_caption(0, 5).unwrap(), "Ещё ссылки · 4–5 из 5");
+        assert_eq!(next_caption(0, 7).unwrap(), "Ещё ссылки · 4–6 из 7");
+        assert_eq!(next_caption(3, 7).unwrap(), "Ещё одна ссылка · 7 из 7");
+        assert_eq!(next_caption(6, 7).unwrap(), "К первым ссылкам");
+    }
+
     #[test]
     fn one_link_is_not_a_second_copy_of_the_note() {
         let links =

@@ -2,9 +2,7 @@ use super::{
     add, button_text, chat_ui, checked, inflate, set_bool, set_text, text, visible, Card,
     GlobalRef, JNIEnv, JObject, Result,
 };
-use crate::note_links::{extract, NoteLink};
-
-const PAGE_SIZE: usize = 3;
+use crate::note_links::{extract, next_caption, NoteLink, PAGE_SIZE};
 
 // Only the web actions derived from the current editor text are retained.
 // At most four buttons are polled, irrespective of the length of the note.
@@ -38,18 +36,8 @@ impl Panel {
             .take(PAGE_SIZE)
             .map(|link| link.caption.clone())
             .collect();
-        if self.links.len() > PAGE_SIZE {
-            let next = self.offset + PAGE_SIZE;
-            captions.push(if next >= self.links.len() {
-                "К первым ссылкам".to_owned()
-            } else {
-                format!(
-                    "Ещё ссылки · {}–{} из {}",
-                    next + 1,
-                    (next + PAGE_SIZE).min(self.links.len()),
-                    self.links.len()
-                )
-            });
+        if let Some(caption) = next_caption(self.offset, self.links.len()) {
+            captions.push(caption);
         }
         for caption in captions {
             let button = env.with_local_frame(24, |env| -> Result<GlobalRef> {

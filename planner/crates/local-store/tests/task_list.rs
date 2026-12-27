@@ -142,6 +142,22 @@ fn note_excerpt_is_bounded_and_keeps_original_text() {
 }
 
 #[test]
+fn cropped_excerpt_trims_only_separators_preceding_the_match() {
+    let mut store = Store::open(Path::new(":memory:")).unwrap();
+    let mut draft = task("Лист", None, false);
+    draft.body_md = format!("{}.{}Поиск: цель", "İ".repeat(100), " ".repeat(21));
+    store.save_card(draft).unwrap();
+    for (query, expected) in [
+        ("поиск", "…Поиск: цель"),
+        (": цель", "…Поиск: цель"),
+        (".", "…İİİİİİİİİİİİİİİİİİİİİİ. Поиск: цель"),
+    ] {
+        let row = store.list_tasks(query).unwrap().pop().unwrap();
+        assert_eq!(row.hit, Some(ListHit::Note(expected.into())));
+    }
+}
+
+#[test]
 fn projected_list_reaches_last_of_5201_and_limits_preview_not_counts() {
     let tmp = fresh();
     let store = Store::open(&tmp.0).unwrap();
