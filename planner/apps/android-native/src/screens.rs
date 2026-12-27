@@ -4,6 +4,8 @@ mod navigation_ui;
 mod import_ui;
 #[path="camera_ui.rs"]
 mod camera_ui;
+#[path="folder_auto.rs"]
+mod folder_auto;
 #[path="vault_ui.rs"]
 mod vault_ui;
 #[path = "chat_ui.rs"]
@@ -228,6 +230,8 @@ pub struct Ui {
     mod_choices: Vec<(Permission, GlobalRef)>,
     mod_message: Option<GlobalRef>,
     vault: vault_ui::Screen,
+    exchange: folder_auto::Auto,
+    folder_badge: Option<folder_auto::Badge>,
     import: import_ui::Screen,
     transfer: portable_ui::Transfer,
     private_dir: PathBuf,
@@ -450,6 +454,7 @@ impl Ui {
             import: if let Some(id)=position.receipt {
                 store.import_receipt(id)?.map(import_ui::Screen::report).unwrap_or_default()
             }else if page==Page::Import {self.import.clone()}else{Default::default()},
+            exchange: self.exchange.clone(),
             vault: if page==Page::Vault {self.vault.clone()} else {Default::default()},
             transfer: self.transfer.clone(),
             sync_status: self.sync_status.clone(),
@@ -480,6 +485,9 @@ impl Ui {
         let root = inflate(env, a, layout)?;
         if matches!(layout,"inbox"|"today"|"notes"|"settings"|"week"|"month"|"collection"|"import_tasks"|"task"){
             next.page_scroll=Some(named_ref(env,a,&root,if layout=="today"{"today_scroll"}else{"page_scroll"})?);
+        }
+        if matches!(page,Page::Today|Page::Day(_)|Page::Inbox|Page::Week(_)|Page::Month(_)){
+            next.build_folder_badge(env,a,&root)?;
         }
         let quick=matches!(page,Page::Card(None)) && !matches!(self.page,Page::Drafts)
             && store.draft("new")?.is_none();
@@ -602,6 +610,7 @@ impl Ui {
                 let today = if let Page::Day(at) = page { time::day(at)? } else { actual };
                 next.refresh_at=now-now%60+60;
                 let date = view(env, a, &root, "today_date")?;
+
                 let title = view(env, a, &root, "day_title")?;
                 let heading = if today == actual { "Сегодня" }
                     else if today.end_utc() == actual.start_utc() { "Вчера" }
@@ -1166,6 +1175,8 @@ impl Ui {
         self.poll_local_file(env,a,store)?;
         self.poll_import(env,a,store)?;
         self.poll_vault(env,a,store)?;
+        self.poll_exchange(env,a,store)?;
+        self.folder_hint(env)?;
         self.poll_chat(env,a,store)?;
         self.poll_sync(env, a, store)?;
         self.poll_transfer(env, a, store)?;

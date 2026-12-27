@@ -120,6 +120,12 @@ fn parallel_changes_same_object_and_replay() {
     let b_file = outgoing(&mut b);
     let preview = a.preview_vault(b_file.clone(), PASS, true).unwrap();
     assert_eq!(preview.report().conflicts.len(), 1);
+    let conflict = &preview.report().conflicts[0];
+    assert_eq!(
+        conflict.incoming.matches("Изменение на телефоне Б").count(),
+        1
+    );
+    assert!(conflict.local.contains("Выполнено"));
     assert!(a.apply_vault(&preview, &[]).is_err());
     a.apply_vault(&preview, &[true]).unwrap();
     assert_eq!(a.tasks().unwrap(), b.tasks().unwrap());
@@ -268,6 +274,7 @@ mod shared_folder {
         assert!(!ap.catalog().matches(docs.keys().map(String::as_str)));
         let fix = check(&a, &docs, Some(&am), PASS).unwrap();
         assert_eq!(fix.review().report().conflicts.len(), 1);
+        assert!(!fix.automatic_allowed());
         let _ = apply(&mut a, &mut docs, &fix, &[true]);
         let accept = check(&b, &docs, Some(&bm), PASS).unwrap();
         let _ = apply(&mut b, &mut docs, &accept, &[]);
@@ -276,6 +283,36 @@ mod shared_folder {
         c.save_card(task("Другое устройство")).unwrap();
         let new_space = check(&c, &Folder::new(), None, PASS).unwrap();
         assert!(!new_space.catalog().matches(docs.keys().map(String::as_str)));
+    }
+    #[test]
+    fn automatic_exchange_holds_trash_restore_and_drafts_for_review() {
+        let (mut a, mut b, mut docs) = (mem(), mem(), Folder::new());
+        let id = a.save_card(task("Проект")).unwrap().task.id;
+        let p = check(&a, &docs, None, PASS).unwrap();
+        let am = apply(&mut a, &mut docs, &p, &[]);
+        let p = check(&b, &docs, None, PASS).unwrap();
+        let bm = apply(&mut b, &mut docs, &p, &[]);
+        a.trash_local(&id).unwrap();
+        let p = check(&a, &docs, Some(&am), PASS).unwrap();
+        let am = apply(&mut a, &mut docs, &p, &[]);
+        let p = check(&b, &docs, Some(&bm), PASS).unwrap();
+        assert!(!p.automatic_allowed());
+        assert!(b.hidden_tasks().unwrap().is_empty());
+        let bm = apply(&mut b, &mut docs, &p, &[]);
+        a.restore_local(&id).unwrap();
+        let p = check(&a, &docs, Some(&am), PASS).unwrap();
+        let am = apply(&mut a, &mut docs, &p, &[]);
+        let p = check(&b, &docs, Some(&bm), PASS).unwrap();
+        assert!(!p.automatic_allowed());
+        let bm = apply(&mut b, &mut docs, &p, &[]);
+        a.set_completed(&id, true).unwrap();
+        let p = check(&a, &docs, Some(&am), PASS).unwrap();
+        let _ = apply(&mut a, &mut docs, &p, &[]);
+        let p = check(&b, &docs, Some(&bm), PASS).unwrap();
+        assert!(p.automatic_allowed());
+        b.put_draft(&format!("child:{id}"), "{}").unwrap();
+        assert!(b.apply_folder(&p, &[], UTC).is_err());
+        assert!(!b.tasks().unwrap()[0].done);
     }
     #[test]
     fn wrong_password_replay_rename_and_retry_after_failed_delivery() {

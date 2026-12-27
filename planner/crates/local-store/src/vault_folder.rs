@@ -143,6 +143,10 @@ pub struct FolderPlan {
     password: Zeroizing<String>,
 }
 impl FolderPlan {
+    pub fn automatic_allowed(&self) -> bool {
+        let r = self.review.report();
+        self.review.merging() && r.conflicts.is_empty() && !r.changes_visibility
+    }
     pub fn review(&self) -> &VaultPreview {
         &self.review
     }

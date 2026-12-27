@@ -48,6 +48,26 @@ pub fn paired(dir: &Path) -> bool {
     dir.join(NAME).is_file()
 }
 
+// Opt-in is deliberately separate from the wrapped link. No URI or secret
+// is stored outside the Keystore-protected link. A new pairing starts off.
+const AUTO: &str = "auto-folder.v1";
+pub fn automatic(dir: &Path) -> bool {
+    paired(dir) && std::fs::read(dir.join(AUTO)).is_ok_and(|bytes| bytes == b"enabled")
+}
+pub fn allow_automatic(dir: &Path, on: bool) -> Result<()> {
+    let path = dir.join(AUTO);
+    if on {
+        if !paired(dir) {
+            return Err(LOCKED.into());
+        }
+        let temp = dir.join("auto-folder.new");
+        std::fs::write(&temp, b"enabled")?;
+        std::fs::rename(temp, &path)?;
+    } else if path.try_exists()? {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
 fn string(env: &mut JNIEnv, value: JObject) -> Result<String> {
     if value.is_null() {
         return Err(ACCESS.into());
@@ -334,6 +354,7 @@ pub fn use_link(env: &mut JNIEnv, a: &JObject, db: PathBuf, forget: bool) -> Res
         let _guard = BUSY.lock().map_err(|_| LOCKED)?;
         let loaded = read_link(&mut env, &db);
         if forget {
+            allow_automatic(db.parent().ok_or(LOCKED)?, false)?;
             let _ = env.exception_clear();
             let release = loaded
                 .and_then(|l| selected(&mut env, r, &l))
@@ -359,6 +380,12 @@ pub fn use_link(env: &mut JNIEnv, a: &JObject, db: PathBuf, forget: bool) -> Res
 }
 impl Pending {
     pub fn apply(&self, take: &[bool]) -> Result<Output> {
+        self.reconcile(take, false)
+    }
+    pub fn apply_automatic(&self) -> Result<Output> {
+        self.reconcile(&[], true)
+    }
+    fn reconcile(&self, take: &[bool], auto: bool) -> Result<Output> {
         let _guard = BUSY.lock().map_err(|_| LOCKED)?;
         let mut env = self.root.vm.attach_current_thread()?;
         let uri = self.root.as_text(&mut env)?;
@@ -380,7 +407,12 @@ impl Pending {
             return Err(RACE.into());
         }
         let mut store = Store::open(&self.db)?;
+        let dir = self.db.parent().ok_or(LOCKED)?;
+        if auto && (!automatic(dir) || self.link.is_none() || !self.plan.automatic_allowed()) {
+            return Err(LOCKED.into());
+        }
         if self.link.is_none() {
+            allow_automatic(dir, false)?;
             self.root.scope(&mut env, true).map_err(|_| {
                 "Провайдер не сохраняет доступ к папке. Используй обмен отдельными файлами."
             })?;

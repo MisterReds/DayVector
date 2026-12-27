@@ -21,6 +21,10 @@
                     android:textOn="Подключить папку" android:textOff="Подключить папку"/>
                 <ToggleButton android:id="@+id/vault_sync" style="@style/SettingsRow"
                     android:textOn="Сверить изменения" android:textOff="Сверить изменения"/>
+                <ToggleButton android:id="@+id/vault_auto" style="@style/SettingsRow"
+                    android:textOn="Автосверка" android:textOff="Автосверка"/>
+                <TextView android:id="@+id/vault_auto_status" style="@style/PlannerBody"
+                    android:visibility="gone" android:layout_marginVertical="8dp" android:accessibilityLiveRegion="polite"/>
                 <ToggleButton android:id="@+id/vault_forget" style="@style/SettingsRow"
                     android:textOn="Отключить папку" android:textOff="Отключить папку"/>
                 <TextView style="@style/PlannerSection" android:text="Резервная копия"/>

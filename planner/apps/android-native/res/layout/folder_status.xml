@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical">
+    <TextView android:id="@+id/folder_hint" style="@style/PlannerBody"
+        android:textSize="13sp" android:textColor="#355C62"
+        android:gravity="center" android:paddingHorizontal="12dp"
+        android:paddingVertical="5dp" android:visibility="gone" />
+    <ToggleButton android:id="@+id/day_exchange" style="@style/SettingsRow"
+        android:visibility="gone" android:textOn="Проверить обмен с папкой"
+        android:textOff="Проверить обмен с папкой"/>
+</LinearLayout>

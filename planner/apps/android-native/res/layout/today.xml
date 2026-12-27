@@ -122,6 +122,7 @@
                     android:progressTint="#047467"
                     android:progressBackgroundTint="#DFE5E4"
                     android:max="100" />
+                <include layout="@layout/folder_status" />
                 <ToggleButton android:id="@+id/day_gap" style="@style/SettingsRow"
                     android:background="@drawable/mist" android:textColor="#075853" android:visibility="gone"/>
                 <TextView

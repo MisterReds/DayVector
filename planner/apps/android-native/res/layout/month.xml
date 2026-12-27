@@ -101,5 +101,6 @@
                 android:textColor="#047467" android:textOn="К сегодняшнему дню" android:textOff="К сегодняшнему дню" />
         </LinearLayout>
     </ScrollView>
+    <include layout="@layout/folder_status" />
     <include layout="@layout/navigation" />
 </LinearLayout>

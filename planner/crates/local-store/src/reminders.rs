@@ -5,6 +5,10 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static REVISION: AtomicU64 = AtomicU64::new(1);
+static EXCHANGE: AtomicU64 = AtomicU64::new(1);
+pub fn exchange_revision() -> u64 {
+    EXCHANGE.load(Ordering::Relaxed)
+}
 
 pub(super) fn observe(db: &Connection) {
     db.update_hook(Some(|_, _: &str, table: &str, _: i64| {
@@ -13,6 +17,9 @@ pub(super) fn observe(db: &Connection) {
             "tasks" | "time_blocks" | "task_reminders" | "local_trash"
         ) {
             REVISION.fetch_add(1, Ordering::Relaxed);
+            EXCHANGE.fetch_add(1, Ordering::Relaxed);
+        } else if matches!(table, "knowledge" | "task_labels" | "checklist_items") {
+            EXCHANGE.fetch_add(1, Ordering::Relaxed);
         }
     }));
 }

@@ -59,6 +59,7 @@ pub struct VaultReport {
     pub kept: usize,
     pub unchanged: usize,
     pub incoming_trash: usize,
+    pub changes_visibility: bool,
     pub examples: Vec<String>,
     pub conflicts: Vec<Conflict>,
 }
@@ -380,7 +381,17 @@ fn difference(a: &str, b: &str) -> String {
     out
 }
 fn compare(a: &Fields, b: &Fields, caption: &str) -> String {
-    let mut out = caption.to_owned();
+    // For a rename show the title once. Use the full strings for the diff
+    // even if their truncated captions would be identical.
+    let renamed = a.get("Название") != b.get("Название");
+    let mut out = if renamed {
+        caption
+            .split_once(" · ")
+            .map_or(caption, |(state, _)| state)
+    } else {
+        caption
+    }
+    .to_owned();
     for key in a.keys().chain(b.keys()).copied().collect::<BTreeSet<_>>() {
         let one = a.get(key).map(String::as_str).unwrap_or("");
         let two = b.get(key).map(String::as_str).unwrap_or("");
@@ -558,6 +569,14 @@ impl Store {
                 .iter()
                 .filter(|id| changes.contains(*id))
                 .count();
+            // A change that hides or restores a record always needs a manual review.
+            report.changes_visibility = report.incoming_trash > 0
+                || extra.trash.iter().any(|id| changes.contains(id))
+                || local
+                    .knowledge
+                    .iter()
+                    .chain(&pack.data.knowledge)
+                    .any(|note| note.archived && changes.contains(&format!("note:{}", note.id)));
             Some(heads)
         } else {
             report.examples.extend(remote.values().take(4).cloned());
@@ -698,6 +717,7 @@ fn write_changes(tx: &Connection, pack: &Pack, changed: &BTreeSet<String>) -> St
             changed.contains(&format!("note:{id}"))
         } else {
             key.strip_prefix("edit:")
+                .or_else(|| key.strip_prefix("child:"))
                 .is_some_and(|id| changed.contains(id))
         };
         if edited {

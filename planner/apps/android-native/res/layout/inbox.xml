@@ -120,5 +120,6 @@
         android:textOn="Добавлено  ·  В локальную корзину"
         android:textOff="Добавлено  ·  В локальную корзину"
         android:visibility="gone" />
+    <include layout="@layout/folder_status" />
     <include layout="@layout/navigation" />
 </LinearLayout>

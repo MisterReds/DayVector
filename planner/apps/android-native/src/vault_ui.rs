@@ -13,6 +13,7 @@ pub(super) enum Mode {
     Pair,
     Sync,
     Forget,
+    Auto,
 }
 impl Mode {
     fn saving(self) -> bool {
@@ -22,6 +23,7 @@ impl Mode {
         match self{
             Self::Pair=>("Общая папка","Задай один пароль на обоих телефонах. Выбери отдельную папку в хранилище. После проверки и подтверждения DayVector запомнит доступ к ней и защитит пароль через Android Keystore."),
             Self::Sync=>("Сверить изменения","Сравни версии и подтверди обмен."),
+            Self::Auto=>("Включить автосверку?","На экране плана при открытии и после правок DayVector будет получать и отправлять задачи, напоминания, заметки и корзину через подключённую папку. Черновики и переписка останутся здесь. Изменения корзины, архива и разные правки одной записи потребуют твоего решения. Для облака нужен доступ к сети."),
             Self::Forget=>("Отключить папку","На этом телефоне будут удалены сохранённый пароль и подключение. Файлы в папке и записи в планировщике сохранятся."),
             Self::Home=>("Копии и обмен","Выбери папку на телефоне или Google Диск, если он доступен в системном окне. Файл зашифрован паролем."),
             Self::Backup=>("Создать копию","Сохраним план, заметки, напоминания, корзину, черновики и значения полей модов. Файл можно проверить через «Открыть копию» до переноса."),
@@ -34,6 +36,7 @@ impl Mode {
 #[derive(Clone, Copy)]
 pub(super) enum Cmd {
     Choose(Mode),
+    Toggle,
     Back,
     Cancel,
     Continue,
@@ -51,6 +54,9 @@ pub(super) struct Screen {
     root: Option<GlobalRef>,
 }
 impl Screen {
+    pub(super) fn idle_home(&self) -> bool {
+        self.mode == Mode::Home && !self.busy()
+    }
     fn busy(&self) -> bool {
         self.job.is_some() || self.ticket.is_some()
     }
@@ -105,11 +111,14 @@ impl Ui {
             .as_deref()
             .or_else(|| v.folder.as_ref().map(|x| x.plan.review()));
         let forget = v.mode == Mode::Forget && !busy;
-        let form = !home && !busy && preview.is_none() && !forget;
+        let auto = v.mode == Mode::Auto && !busy;
+        let form = !home && !auto && !busy && preview.is_none() && !forget;
         let conflict = preview.is_some_and(|p| v.choices.len() < p.report().conflicts.len());
         let save = v.mode.saving();
         let verify_only = preview.is_some_and(|p| !p.merging() && !p.report().can_restore);
-        let label = if forget {
+        let label = if auto {
+            "Включить"
+        } else if forget {
             "Отключить папку"
         } else if preview.is_some() {
             if v.mode == Mode::Pair {
@@ -133,6 +142,11 @@ impl Ui {
             ("vault_description", description, preview.is_none() && !busy),
             ("vault_status", v.status.as_str(), !v.status.is_empty()),
             ("vault_home", "", home),
+            (
+                "vault_auto_status",
+                self.exchange.status(),
+                paired && self.exchange.enabled,
+            ),
             ("vault_busy", "", busy),
             ("vault_input", "", form),
             ("vault_again", "", form && (save || v.mode == Mode::Pair)),
@@ -165,8 +179,21 @@ impl Ui {
         for (id, show, cmd) in [
             ("vault_back", !busy, Cmd::Back),
             ("vault_pair", home && !paired, Cmd::Choose(Mode::Pair)),
-            ("vault_sync", paired, Cmd::Choose(Mode::Sync)),
-            ("vault_forget", paired, Cmd::Choose(Mode::Forget)),
+            (
+                "vault_sync",
+                paired && !self.exchange.writing(),
+                Cmd::Choose(Mode::Sync),
+            ),
+            (
+                "vault_auto",
+                paired && !self.exchange.writing(),
+                Cmd::Toggle,
+            ),
+            (
+                "vault_forget",
+                paired && !self.exchange.writing(),
+                Cmd::Choose(Mode::Forget),
+            ),
             ("vault_backup", home, Cmd::Choose(Mode::Backup)),
             ("vault_restore", home, Cmd::Choose(Mode::Restore)),
             ("vault_share", home, Cmd::Choose(Mode::Share)),
@@ -175,14 +202,29 @@ impl Ui {
             ("vault_incoming", conflict, Cmd::Prefer(true)),
             (
                 "vault_continue",
-                form || forget || preview.is_some() && !conflict && !verify_only,
+                form || auto || forget || preview.is_some() && !conflict && !verify_only,
                 Cmd::Continue,
             ),
-            ("vault_cancel", forget || preview.is_some(), Cmd::Cancel),
+            (
+                "vault_cancel",
+                auto || forget || preview.is_some(),
+                Cmd::Cancel,
+            ),
         ] {
             let el = view(env, a, root, id)?;
             visible(env, &el, show)?;
             if show {
+                if id == "vault_auto" {
+                    button_text(
+                        env,
+                        &el,
+                        if self.exchange.enabled {
+                            "Автосверка · Вкл."
+                        } else {
+                            "Автосверка · Выкл."
+                        },
+                    )?;
+                }
                 if id == "vault_continue" {
                     button_text(env, &el, label)?;
                 }
@@ -206,7 +248,23 @@ impl Ui {
             return Ok(());
         }
         let path = self.private_dir.join("planner.sqlite3");
+        if matches!(cmd, Cmd::Choose(Mode::Forget | Mode::Sync) | Cmd::Toggle) {
+            if self.exchange.writing() {
+                return Ok(());
+            }
+            self.exchange.defer_read();
+        }
         match cmd {
+            Cmd::Toggle if self.exchange.enabled => {
+                v.finish(self.exchange.toggle(&self.private_dir, false))
+            }
+            Cmd::Toggle => {
+                v.mode = Mode::Auto;
+                v.status.clear();
+            }
+            Cmd::Continue if v.mode == Mode::Auto => {
+                v.finish(self.exchange.toggle(&self.private_dir, true))
+            }
             Cmd::Choose(Mode::Sync) => {
                 v.mode = Mode::Sync;
                 v.status = "Сравниваю с общей папкой…".into();
@@ -352,7 +410,12 @@ impl Ui {
             v.job = None;
             match result {
                 Err(e) => v.finish(e),
-                Ok(Output::Done(text)) => v.finish(text),
+                Ok(Output::Done(text)) => {
+                    if matches!(v.mode, Mode::Sync | Mode::Pair | Mode::Forget) {
+                        self.exchange.manual(folder::automatic(&self.private_dir));
+                    }
+                    v.finish(text);
+                }
                 Ok(Output::Folder(p)) => {
                     v.status.clear();
                     v.folder = Some(p);

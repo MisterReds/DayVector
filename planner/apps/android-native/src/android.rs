@@ -239,6 +239,7 @@ unsafe extern "C" fn dispatch(fd: c_int, _events: c_int, data: *mut c_void) -> c
 unsafe extern "C" fn resume(activity: *mut ANativeActivity) {
     if let Some(s) = unsafe { (*activity).instance.cast::<State>().as_mut() } {
         s.reminder_revision=0;
+        s.ui.resume_exchange();
         if let Ok(mut env)=unsafe{JNIEnv::from_raw((*activity).env)}{
             if env.with_local_frame(32,|env|s.ui.permission_label(env,s.activity_object.as_obj())).is_err(){let _=env.exception_clear();}
         }
