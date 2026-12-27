@@ -2,6 +2,8 @@
 //! Compare logical objects, never replace an SQLite file or copy credentials.
 #[path = "vault_folder.rs"]
 pub(crate) mod folder;
+#[path = "vault_imports.rs"]
+mod imports;
 use super::*;
 use crate::vault_crypto::{self, VAULT_LIMIT};
 use rusqlite::OptionalExtension;
@@ -24,6 +26,8 @@ struct Extra {
     reminders: Vec<(String, u16)>,
     #[serde(default, deserialize_with = "bounded_vec::<_,_,10000>")]
     drafts: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "imports::History::empty")]
+    imports: imports::History,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +57,7 @@ pub struct VaultReport {
     pub reminders: usize,
     pub trash: usize,
     pub drafts: usize,
+    pub imports: usize,
     pub mod_values: usize,
     pub added: usize,
     pub updated: usize,
@@ -123,7 +128,7 @@ fn identity(db: &Connection) -> StoreResult<Option<String>> {
         )
         .optional()?)
 }
-fn read_local(db: &Connection, include_drafts: bool) -> StoreResult<(Data, Extra)> {
+fn read_local(db: &Connection, backup: bool) -> StoreResult<(Data, Extra)> {
     let data = read_data(db, VAULT_LIMIT)?;
     data.validate_with(VAULT_TASKS, VAULT_ROWS)?;
     let mut limit = VAULT_LIMIT;
@@ -140,7 +145,7 @@ fn read_local(db: &Connection, include_drafts: bool) -> StoreResult<(Data, Extra
             &mut limit,
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?,
-        drafts: if include_drafts {
+        drafts: if backup {
             rows(
                 db,
                 "SELECT slot,payload FROM editor_drafts ORDER BY rowid",
@@ -149,6 +154,11 @@ fn read_local(db: &Connection, include_drafts: bool) -> StoreResult<(Data, Extra
             )?
         } else {
             vec![]
+        },
+        imports: if backup {
+            imports::History::read(db, &mut limit)?
+        } else {
+            imports::History::default()
         },
     };
     Ok((data, extra))
@@ -243,11 +253,33 @@ fn allow_merge(db: &Connection) -> StoreResult<()> {
     }
     Ok(())
 }
-fn captions(data: &Data, extra: &Extra) -> BTreeMap<String, String> {
+// Mirror hidden_tasks for a snapshot or the projection of a merge. Walk
+// iteratively, including when a descendant also has its own trash marker.
+fn hidden<'a>(
+    tasks: impl Iterator<Item = &'a Card>,
+    direct: impl Iterator<Item = &'a String>,
+) -> BTreeSet<&'a str> {
+    let mut children = BTreeMap::<&str, Vec<&str>>::new();
+    for t in tasks {
+        if let Some(parent) = t.parent_id.as_deref() {
+            children.entry(parent).or_default().push(&t.id);
+        }
+    }
+    let mut stack = direct.map(String::as_str).collect::<Vec<_>>();
+    let mut result = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if result.insert(id) {
+            if let Some(ids) = children.get(id) {
+                stack.extend_from_slice(ids);
+            }
+        }
+    }
+    result
+}
+fn captions(data: &Data, trash: &BTreeSet<&str>) -> BTreeMap<String, String> {
     let mut result = BTreeMap::new();
-    let trash = extra.trash.iter().collect::<BTreeSet<_>>();
     for c in &data.tasks {
-        let state = if trash.contains(&c.id) {
+        let state = if trash.contains(c.id.as_str()) {
             "В корзине"
         } else if c.done {
             "Выполнено"
@@ -411,7 +443,8 @@ impl Pack {
         serde_json::from_slice(&data[..n]).map_err(|_| BAD_VAULT.into())
     }
     fn verify(&self) -> StoreResult<BTreeMap<String, Hash>> {
-        if self.version != 1
+        if self.version != (if self.extra.imports.empty() { 1 } else { 2 })
+            || (self.version == 2 && self.stamp.is_some())
             || !uuid(&self.sender)
             || !instant(self.created)
             || self.stamp.as_ref().is_some_and(|s| !s.valid(&self.sender))
@@ -419,6 +452,7 @@ impl Pack {
             return Err(BAD_VAULT.into());
         }
         self.data.validate_with(VAULT_TASKS, VAULT_ROWS)?;
+        self.extra.imports.validate(&self.data)?;
         let h = hashes(&self.data, &self.extra)?;
         if self.clocks.len() != h.len() {
             return Err(BAD_VAULT.into());
@@ -472,9 +506,9 @@ impl Store {
         tx.commit()?;
         let pack = Pack {
             data,
+            version: if extra.imports.empty() { 1 } else { 2 },
             extra,
             created: now,
-            version: 1,
             sender: device,
             stamp: None,
             clocks: heads.into_iter().map(|(id, h)| (id, h.clock)).collect(),
@@ -506,6 +540,7 @@ impl Store {
         if folder_device.is_some_and(|v| v != device) {
             return Err(STALE.into());
         }
+        let remote_hidden = hidden(pack.data.tasks.iter(), pack.extra.trash.iter());
         let mut report = VaultReport {
             created: pack.created,
             can_restore: !merge
@@ -517,18 +552,20 @@ impl Store {
             notes: pack.data.knowledge.len(),
             blocks: pack.data.blocks.len(),
             reminders: pack.extra.reminders.len(),
-            trash: pack.extra.trash.len(),
+            trash: remote_hidden.len(),
+            imports: if merge { 0 } else { pack.extra.imports.count() },
             drafts: pack.extra.drafts.len(),
             mod_values: pack.data.values.len(),
             ..Default::default()
         };
         let mut changes = BTreeSet::new();
         let mut conflicts = Vec::new();
-        let remote = captions(&pack.data, &pack.extra);
+        let remote = captions(&pack.data, &remote_hidden);
         let base = if merge {
             allow_merge(&tx)?;
             let (local, extra) = read_local(&tx, false)?;
-            let captions = captions(&local, &extra);
+            let local_hidden = hidden(local.tasks.iter(), extra.trash.iter());
+            let captions = captions(&local, &local_hidden);
             let heads = local_heads(&tx, &local, &extra, &device)?;
             for (id, h) in &incoming {
                 let clock = &pack.clocks[id];
@@ -563,14 +600,25 @@ impl Store {
                     });
                 }
             }
-            report.incoming_trash = pack
-                .extra
-                .trash
-                .iter()
-                .filter(|id| changes.contains(*id))
-                .count();
+            // A local-only child can be hidden by an incoming parent, or
+            // an incoming child can land under a parent already in the trash.
+            // Conflicts are always manual and not included in this estimate.
+            let projected = hidden(
+                local
+                    .tasks
+                    .iter()
+                    .filter(|t| !changes.contains(&t.id))
+                    .chain(pack.data.tasks.iter().filter(|t| changes.contains(&t.id))),
+                extra
+                    .trash
+                    .iter()
+                    .filter(|id| !changes.contains(*id))
+                    .chain(pack.extra.trash.iter().filter(|id| changes.contains(*id))),
+            );
+            report.incoming_trash = projected.difference(&local_hidden).count();
             // A change that hides or restores a record always needs a manual review.
-            report.changes_visibility = report.incoming_trash > 0
+            report.changes_visibility = projected != local_hidden
+                || pack.extra.trash.iter().any(|id| changes.contains(id))
                 || extra.trash.iter().any(|id| changes.contains(id))
                 || local
                     .knowledge
@@ -674,6 +722,7 @@ impl Store {
                     params![slot, payload],
                 )?;
             }
+            pack.extra.imports.restore(&tx)?;
             hashes(&pack.data, &pack.extra)?
                 .into_iter()
                 .map(|(id, hash)| {

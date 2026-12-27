@@ -383,3 +383,118 @@ fn duplicate_task_titles_do_not_link_to_an_unrelated_import() {
     assert!(single.receipt(&store).unwrap().is_none());
     assert_eq!(store.import_count().unwrap(), 1);
 }
+
+const BACKUP_PASS: &str = "Длинная тестовая фраза";
+const WHEN: i64 = 1_800_000_000;
+
+#[test]
+fn full_backup_reopens_large_trashed_import_and_preserves_membership() {
+    let snap = source(
+        "CREATE TABLE Tasks(id,title,parentTaskId,isDone,deadline,projectId);
+         WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<5201)
+         INSERT INTO Tasks SELECT i,'Задача '||i,CASE WHEN i%5=0 THEN i-1 END,
+            i%2,1800000000+i*60,3 FROM x;
+         CREATE TABLE projects(id,title);
+         INSERT INTO projects VALUES(3,'Проверка');",
+    );
+    let batch = read(&snap);
+    let mut origin = db();
+    assert_eq!(batch.apply(&mut origin).unwrap(), (5201, 0));
+    let live = batch.receipt(&origin).unwrap().unwrap();
+    origin.set_import_trash(&live).unwrap();
+    let trashed = batch.receipt(&origin).unwrap().unwrap();
+    assert!(trashed.in_trash);
+    let old_members = origin.imported_ids(live.id).unwrap();
+    assert_eq!(old_members.len(), 5201);
+    let bytes = origin.export_vault(BACKUP_PASS, WHEN, true).unwrap();
+    let path = std::env::temp_dir().join(format!("dv-transfer-{}.db", uuid::Uuid::new_v4()));
+    let mut target = Store::open(&path).unwrap();
+    let review = target.preview_vault(bytes, BACKUP_PASS, false).unwrap();
+    let r = review.report();
+    assert_eq!((r.tasks, r.imports, r.trash), (5201, 1, 5201));
+    assert!(r.examples.iter().all(|e| e.starts_with("В корзине")));
+    assert_eq!(target.import_count().unwrap(), 0);
+    target.apply_vault(&review, &[]).unwrap();
+    drop(target);
+    let mut target = Store::open(&path).unwrap();
+    assert_eq!(old_members, target.imported_ids(live.id).unwrap());
+    assert_eq!(target.hidden_tasks().unwrap(), old_members);
+    assert_eq!(batch.receipt(&target).unwrap(), Some(trashed.clone()));
+    assert_eq!(batch.apply(&mut target).unwrap(), (0, 5201));
+    assert!(target.set_import_trash(&live).is_err());
+    target.set_import_trash(&trashed).unwrap();
+    assert!(target.hidden_tasks().unwrap().is_empty());
+    assert_eq!(batch.receipt(&target).unwrap(), Some(live.clone()));
+    target.set_import_trash(&live).unwrap();
+    assert_eq!(target.hidden_tasks().unwrap(), old_members);
+    drop(target);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn backup_retains_the_original_edit_guard_and_txt_replay_without_leaking_to_merge() {
+    let mut origin = db();
+    let txt =
+        planner_local_store::PortableImport::preview_lines("Поездка\nПочта".as_bytes()).unwrap();
+    let batch = Batch::from_list(&txt).unwrap();
+    let existing = origin.save_card(add("Поездка", None)).unwrap().task;
+    assert_eq!(batch.apply(&mut origin).unwrap(), (1, 1));
+    let receipt = batch.receipt(&origin).unwrap().unwrap();
+    assert!(!origin
+        .imported_ids(receipt.id)
+        .unwrap()
+        .contains(&existing.id));
+    let mut change = add("Почта после изменения", None);
+    change.id = origin.imported_ids(receipt.id).unwrap().into_iter().next();
+    origin.save_card(change).unwrap();
+    let full = origin.export_vault(BACKUP_PASS, WHEN, true).unwrap();
+    let exchange = origin.export_vault(BACKUP_PASS, WHEN, false).unwrap();
+    for (copy, merge) in [(exchange, false), (full.clone(), true)] {
+        let mut target = db();
+        let review = target.preview_vault(copy, BACKUP_PASS, merge).unwrap();
+        assert_eq!(review.report().imports, 0);
+        target.apply_vault(&review, &[]).unwrap();
+        assert_eq!(target.tasks().unwrap().len(), 2);
+        assert_eq!(target.import_count().unwrap(), 0);
+    }
+    let mut target = db();
+    let review = target.preview_vault(full, BACKUP_PASS, false).unwrap();
+    target.apply_vault(&review, &[]).unwrap();
+    assert_eq!(target.recent_imports().unwrap(), [receipt.clone()]);
+    assert!(target.set_import_trash(&receipt).is_err());
+    assert!(target.hidden_tasks().unwrap().is_empty());
+    assert_eq!(batch.apply(&mut target).unwrap(), (0, 2));
+    assert_eq!(target.tasks().unwrap().len(), 2);
+}
+
+#[test]
+fn backup_receipts_restore_atomically_even_if_a_member_write_fails() {
+    let mut origin = db();
+    let batch = read(&source(FIXTURE));
+    assert_eq!(batch.apply(&mut origin).unwrap(), (5, 0));
+    let receipt = batch.receipt(&origin).unwrap().unwrap();
+    let full = origin.export_vault(BACKUP_PASS, WHEN, true).unwrap();
+    let path = std::env::temp_dir().join(format!("dv-rollback-{}.db", uuid::Uuid::new_v4()));
+    let mut target = Store::open(&path).unwrap();
+    let review = target.preview_vault(full, BACKUP_PASS, false).unwrap();
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER fault BEFORE INSERT ON task_import_members
+        WHEN EXISTS(SELECT 1 FROM task_import_members)
+        BEGIN SELECT RAISE(ABORT,'test failure'); END;",
+    )
+    .unwrap();
+    assert!(target.apply_vault(&review, &[]).is_err());
+    drop(target);
+    let mut target = Store::open(&path).unwrap();
+    assert!(target.tasks().unwrap().is_empty());
+    assert_eq!(target.import_count().unwrap(), 0);
+    sql.execute_batch("DROP TRIGGER fault;").unwrap();
+    drop(sql);
+    target.apply_vault(&review, &[]).unwrap();
+    assert_eq!(target.recent_imports().unwrap(), [receipt.clone()]);
+    target.set_import_trash(&receipt).unwrap();
+    assert_eq!(target.hidden_tasks().unwrap().len(), 5);
+    drop(target);
+    std::fs::remove_file(path).unwrap();
+}

@@ -342,3 +342,45 @@ mod shared_folder {
         assert_eq!(b.tasks().unwrap().len(), 1);
     }
 }
+
+#[test]
+fn hidden_branches_are_counted_once_even_across_peers() {
+    let mut a = mem();
+    let mut b = mem();
+    let root = a.save_card(task("Поездка")).unwrap().task.id;
+    pull(&mut b, &mut a);
+    let mut child = task("Билеты");
+    child.parent_id = Some(root.clone());
+    let sub = b.save_card(child).unwrap().task.id;
+    let mut deeper = task("Маршрут");
+    deeper.parent_id = Some(sub.clone());
+    let leaf = b.save_card(deeper).unwrap().task.id;
+    // A peer cannot see the two local children. Hiding its parent would
+    // hide them too, and must require review.
+    a.trash_local(&root).unwrap();
+    let review = b.preview_vault(outgoing(&mut a), PASS, true).unwrap();
+    assert!(review.report().changes_visibility);
+    assert_eq!(review.report().incoming_trash, 3);
+    b.apply_vault(&review, &[]).unwrap();
+    assert_eq!(b.hidden_tasks().unwrap().len(), 3);
+    // A new child also requires review when its parent is hidden locally.
+    let review = a.preview_vault(outgoing(&mut b), PASS, true).unwrap();
+    assert!(review.report().changes_visibility);
+    assert_eq!(review.report().incoming_trash, 2);
+    a.apply_vault(&review, &[]).unwrap();
+    assert_eq!(a.hidden_tasks().unwrap().len(), 3);
+    a.trash_local(&sub).unwrap();
+    let mut c = mem();
+    let restore = c
+        .preview_vault(a.export_vault(PASS, UTC, true).unwrap(), PASS, false)
+        .unwrap();
+    assert_eq!(restore.report().trash, 3);
+    assert!(restore
+        .report()
+        .examples
+        .iter()
+        .all(|e| e.starts_with("В корзине")));
+    c.apply_vault(&restore, &[]).unwrap();
+    c.restore_local(&root).unwrap();
+    assert_eq!(c.hidden_tasks().unwrap(), [sub, leaf].into_iter().collect());
+}
