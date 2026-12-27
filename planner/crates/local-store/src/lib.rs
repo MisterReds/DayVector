@@ -1,3 +1,5 @@
+mod task_list;
+pub use task_list::{ChildPreview, ListHit, ListTask};
 mod vault_crypto;
 pub use vault_crypto::VAULT_LIMIT;
 pub use portable::vault::{VaultPreview, VaultReport, Conflict};

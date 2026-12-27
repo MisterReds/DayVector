@@ -52,7 +52,8 @@
             android:layout_weight="1"
             android:layout_height="wrap_content"
             android:minHeight="48dp"
-            android:hint="Название или заметка"
+            android:hint="Поиск по задачам"
+            android:contentDescription="Название, заметка, чек-лист, проект или тег"
             android:singleLine="true"
             android:inputType="text"
             android:imeOptions="actionDone" />

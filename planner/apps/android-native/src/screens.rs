@@ -726,7 +726,6 @@ impl Ui {
                     next.archive_new = Some(named_ref(env,a,&root,"archive_new")?);
                 }
                 next.bind(env,a,&root,"open_filters",Action::Navigate(Page::Categories))?;
-                let labels=store.labels()?;
                 let search = view(env, a, &root, "search_bar")?;
                 let switch = view(env, a, &root, "archive_switch")?;
                 let show=view(env,a,&root,"show_search")?;
@@ -738,8 +737,8 @@ impl Ui {
                     next.bind(env,a,&root,"show_search",Action::Reveal(group,editor))?;
                     visible(env,&search,matches!(page,Page::Search(_)))?;
                 }
-                let hidden = store.hidden_tasks()?;
-                let tasks: Vec<_> = store.tasks()?.into_iter().filter(|t| !hidden.contains(&t.id)).collect();
+                let query = if let Page::Search(q) = &page { q.as_str() } else { "" };
+                let tasks = store.list_tasks(query)?;
                 let mut progress = std::collections::HashMap::<&str, (usize, usize)>::new();
                 for t in &tasks {
                     if let Some(parent) = t.parent_id.as_deref() {
@@ -748,34 +747,39 @@ impl Ui {
                         counts.1 += 1;
                     }
                 }
-                let items = if matches!(page,Page::Deadlines(_)|Page::Children(_)|Page::Imported(_)){
+                let items: Vec<_> = if matches!(page,Page::Deadlines(_)|Page::Children(_)|Page::Imported(_)){
                     visible(env,&search,false)?;
                     button_text(env,&switch,"‹  Назад")?;
                     next.bind(env,a,&root,"archive_switch",Action::Back)?;
                     if let Page::Deadlines(day)=page{
                         let by_id:std::collections::HashMap<_,_>=tasks.iter().map(|t|(&t.id,t)).collect();
                         let span=time::day(day)?;
-                        dawn::loose_deadlines(store,span,time::now(),&store.blocks_between(span)?)?.into_iter().filter_map(|(id,_)|by_id.get(&id).map(|t|(*t).clone())).collect()
+                        dawn::loose_deadlines(store,span,time::now(),&store.blocks_between(span)?)?.into_iter().filter_map(|(id,_)|by_id.get(&id).copied()).collect()
                     }else if let Page::Imported(run)=page{
                         let ids=store.imported_ids(run)?;
-                        tasks.iter().filter(|t|ids.contains(&t.id)).cloned().collect()
+                        tasks.iter().filter(|t|ids.contains(&t.id)).collect()
                     }else if let Page::Children(ref id)=page{
-                        tasks.iter().filter(|t|t.parent_id.as_ref()==Some(id)).cloned().collect()
+                        tasks.iter().filter(|t|t.parent_id.as_ref()==Some(id)).collect()
                     }else{vec![]}
                 }else if let Page::Filtered(tag,ref name)=page {
                     visible(env,&search,false)?;
                     button_text(env,&switch,"Сбросить")?;
                     next.bind(env,a,&root,"archive_switch",Action::Navigate(Page::Inbox))?;
                     let key=name.to_lowercase();
-                    tasks.iter().rev().filter(|task|labels.get(&task.id).is_some_and(|l|
+                    tasks.iter().rev().filter(|task|task.labels.as_ref().is_some_and(|l|
                         if tag { l.tags.iter().any(|v|v.to_lowercase()==key) } else { l.project.to_lowercase()==key }
-                    )).cloned().collect()
+                    )).collect()
                 } else if page == Page::Overdue {
                     visible(env, &search, false)?;
                     visible(env, &switch, false)?;
-                    store.overdue(time::now())?.into_iter().rev().filter(|t| !hidden.contains(&t.id)).collect::<Vec<_>>()
+                    let now = time::now();
+                    let mut due: Vec<_> = tasks.iter().filter(|t|
+                        !t.done && t.deadline.is_some_and(|at| at < now)
+                    ).collect();
+                    due.sort_by_key(|t| t.deadline);
+                    due.reverse();
+                    due
                 } else {
-                    let query = if let Page::Search(q) = &page { q.as_str() } else { "" };
                     let editor = named_ref(env, a, &root, "search_text")?;
                     set_text(env, editor.as_obj(), query)?;
                     next.bind(env, a, &root, "search_go", Action::Search(editor))?;
@@ -786,10 +790,9 @@ impl Ui {
                     };
                     button_text(env, &switch, caption)?;
                     next.bind(env, a, &root, "archive_switch", Action::Navigate(destination))?;
-                    let query = query.to_lowercase();
-                    tasks.iter().filter(|t|
-                        crate::filters::matches(&query,page==Page::Archive,t.done,t.parent_id.is_some(),&t.title,&t.body_md)
-                    ).rev().cloned().collect()
+                    tasks.iter().rev().filter(|t|
+                        crate::filters::matches(t, !query.is_empty(), page==Page::Archive)
+                    ).collect()
                 };
                 let title = view(env, a, &root, "list_title")?;
                 let empty = view(env, a, &root, "inbox_empty")?;
@@ -825,7 +828,6 @@ impl Ui {
                 }
                 visible(env, &empty, items.is_empty())?;
                 let schedule = store.schedule_summary()?;
-                let deadlines = store.task_deadlines()?;
                 const PAGE_SIZE: usize = 60;
                 let count=items.len();
                 let (start,_) = next.page_controls(env,a,&column,count,PAGE_SIZE)?;
@@ -841,8 +843,11 @@ impl Ui {
                             }
                         }
                         let mut details = Vec::new();
+                        if let Some(reason) = t.hit.as_ref().and_then(crate::filters::reason) {
+                            details.push(reason);
+                        }
                         if !stamp.is_empty(){ details.push(stamp); }
-                        if let Some(&at)=deadlines.get(&t.id){
+                        if let Some(at)=t.deadline{
                             details.push(format!("Срок · {}",time::short_date(at)?));
                         }
                         if let Some(parent) = t.parent_id.as_ref().and_then(|id| tasks.iter().find(|p| &p.id == id)) {
@@ -851,7 +856,7 @@ impl Ui {
                         if let Some((done, total)) = progress.get(t.id.as_str()) {
                             details.push(format!("Подзадачи · {done} из {total}"));
                         }
-                        next.agenda(env,a,&column,(&t).into(),None,&details.join("\n"),time::now(),labels.get(&t.id))?;
+                        next.agenda(env,a,&column,t.into(),None,&details.join("\n"),time::now(),t.labels.as_ref())?;
                         Result::<()>::Ok(())
                     })?;
                 }
@@ -996,39 +1001,29 @@ impl Ui {
             set_text(env, &label, &format!("Подзадача: {}", parent.task.title))?;
             visible(env, &label, true)?;
         }
-        if id.is_some() {
-            let hidden = store.hidden_tasks()?;
-            let all = store.tasks()?;
-            let children: Vec<_> = all
-                .iter()
-                .filter(|task| !hidden.contains(&task.id) && task.parent_id.as_deref() == id.as_deref())
-                .collect();
+        if let Some(id) = &id {
+            let children = store.child_preview(id)?;
             let heading = view(env, a, root, "subtasks_heading")?;
             visible(env, &heading, true)?;
-            if !children.is_empty() {
-                let done = children.iter().filter(|child| child.done).count();
-                set_text(env, &heading, &format!("Подзадачи: {done}/{}", children.len()))?;
+            if children.total > 0 {
+                set_text(env, &heading, &format!("Подзадачи: {}/{}", children.done, children.total))?;
             }
             let rows = view(env, a, root, "subtask_rows")?;
-            if children.len()>40{
+            if children.total > children.rows.len() {
                 let link=inflate(env,a,"task_row")?;
-                button_text(env,&link,&format!("Все подзадачи · {}  ›",children.len()))?;
+                button_text(env,&link,&format!("Все подзадачи · {}  ›",children.total))?;
                 add(env,&rows,&link)?;
-                self.clicks.push(Click{button:env.new_global_ref(link)?,action:Action::Push(Page::Children(id.clone().unwrap()))});
+                self.clicks.push(Click{button:env.new_global_ref(link)?,action:Action::Push(Page::Children(id.clone()))});
             }
-            for child in children.into_iter().take(40) {
-                let label = if child.done {
-                    format!("✓  {}", child.title)
-                } else {
-                    child.title.clone()
-                };
-                self.row(env, a, &rows, &label, child.id.clone())?;
+            for (child, title, done) in children.rows {
+                let label = if done { format!("✓  {title}") } else { title };
+                self.row(env, a, &rows, &label, child)?;
             }
             let button = view(env, a, root, "add_subtask")?;
             visible(env, &button, true)?;
             self.clicks.push(Click {
                 button: env.new_global_ref(button)?,
-                action: Action::CreateSubtask(id.clone().unwrap()),
+                action: Action::CreateSubtask(id.clone()),
             });
         }
         self.bind(
@@ -1085,7 +1080,7 @@ impl Ui {
             let old = store.task_plan(&id)?;
             card.saved_alert=store.reminder(&id)?;
             card.alert=card.saved_alert;
-            if let Some(l)=store.labels()?.get(&id){
+            if let Some(l)=store.task_labels(&id)?{
                 set_text(env,card.project.as_obj(),&l.project)?;
                 set_text(env,card.tags.as_obj(),&l.tags.join(", "))?;
             }

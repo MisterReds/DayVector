@@ -7,6 +7,16 @@ pub(super) struct Row<'a> {
     done: bool,
 }
 
+impl<'a> From<&'a planner_local_store::ListTask> for Row<'a> {
+    fn from(t: &'a planner_local_store::ListTask) -> Self {
+        Self {
+            id: &t.id,
+            title: &t.title,
+            done: t.done,
+        }
+    }
+}
+
 impl<'a> From<&'a Task> for Row<'a> {
     fn from(t: &'a Task) -> Self {
         Self {
