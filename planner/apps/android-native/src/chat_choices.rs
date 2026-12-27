@@ -149,7 +149,7 @@ impl Views {
         } else if total == 0 {
             "Совпадений нет. Измени запрос или раздел.".to_string()
         } else if total > N {
-            format!("{}–{end} из {total}", start + 1)
+            crate::filters::page_caption(start, end, total)
         } else {
             format!("Найдено · {total}")
         };

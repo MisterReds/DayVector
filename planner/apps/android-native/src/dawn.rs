@@ -355,7 +355,7 @@ impl Ui {
         if n > size {
             let end = (start + size).min(n);
             let text = new_view(env, a, "android/widget/TextView")?;
-            set_text(env, &text, &format!("{}–{end} из {n}", start + 1))?;
+            set_text(env, &text, &crate::filters::page_caption(start, end, n))?;
             add(env, all, &text)?;
             for (title, at) in [
                 ("‹  Предыдущие", start.saturating_sub(size)),

@@ -255,7 +255,7 @@ impl Ui {
         let end=(start+SIZE).min(count);
         let mut page=rows.into_iter().skip(start).take(SIZE).collect::<Vec<_>>();
         if count>SIZE{
-            set_text(env,&info,&format!("{}–{end} из {count}\n{message}",start+1))?;
+            set_text(env,&info,&format!("{}\n{message}", crate::filters::page_caption(start, end, count)))?;
             if start>0{page.insert(0,("‹  Предыдущие".into(),Action::ListOffset(start-SIZE)));}
             if end<count{page.push(("Следующие  ›".into(),Action::ListOffset(end)));}
         }else{set_text(env, &info, message)?;}
