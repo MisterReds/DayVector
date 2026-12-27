@@ -630,11 +630,6 @@ impl Ui {
                 let hidden = store.hidden_tasks()?;
                 let blocks: Vec<_> = store.blocks_between(today)?.into_iter().filter(|b| !hidden.contains(&b.task_id)).collect();
                 let all = view(env, a, &root, "today_all")?;
-                if today==actual{
-                    if let Some(item)=store.day_item(today,now)?{
-                        next.day_focus(env,a,&root,item,now,today,blocks.len())?;
-                    }
-                }
                 next.day_links(env,a,&root)?;
                 next.free_interval(env,a,&root,store,today,now,&blocks)?;
                 let planned:std::collections::HashSet<_>=blocks.iter().map(|b| &b.task_id).collect();
@@ -650,6 +645,15 @@ impl Ui {
 
                 let mut visuals = Vec::new();
                 let (first,limit)=next.page_controls(env,a,&all,blocks.len(),36)?;
+                if today==actual {
+                    if let Some(item)=store.day_item(today,now)?{
+                        let visible_first=blocks.get(first).is_some_and(|block|
+                            block.task_id==item.id && block.span.start_utc()==item.at && item.ends==Some(block.span.end_utc()));
+                        if !visible_first {
+                            next.day_focus(env,a,&root,item,now,today)?;
+                        }
+                    }
+                }
                 for b in blocks.iter().skip(first).take(limit) {
                     if let Some(t)=store.agenda_line(&b.task_id)? {
                         let label = format!(

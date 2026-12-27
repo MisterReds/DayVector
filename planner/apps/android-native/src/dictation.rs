@@ -361,6 +361,8 @@ mod tests {
         Model::Whisper.save(&d).unwrap();
         assert_eq!(Model::load(&d, true, true), Some(Model::Whisper));
         assert_eq!(Model::load(&d, true, false), Some(Model::Giga));
+        assert_eq!(Model::load(&d, true, true).unwrap().name(), "Whisper Tiny");
+        assert_eq!(Model::load(&d, true, false).unwrap().name(), "GigaAM");
         fs::create_dir(d.join("dictation-model.tmp")).unwrap();
         assert!(Model::Giga.save(&d).is_err());
         assert_eq!(Model::load(&d, true, true), Some(Model::Whisper));

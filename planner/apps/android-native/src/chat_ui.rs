@@ -161,6 +161,7 @@ pub(super) struct Views {
     dirty: bool,
     scroll: Option<GlobalRef>,
     answer: Option<GlobalRef>,
+    wait_second: Option<u64>,
 }
 enum Outcome {
     Import(Batch),
@@ -176,6 +177,8 @@ enum Outcome {
     Report(usize, String),
 }
 struct Job {
+    started:std::time::Instant,
+    gate: Arc<chat::ReplyGate>,
     finished: Arc<std::sync::OnceLock<bool>>,
     proposal:Arc<std::sync::OnceLock<R<Option<Memo>>>>,
     rx: Receiver<R<Outcome>>,
@@ -228,6 +231,9 @@ impl Assistant {
             Import|CommitImport|Overview|Estimate|ExportJson|ExportTxt|SaveText|LastJson=>true,
             _=>return None,
         };
+        if job.cancel.load(Ordering::Acquire) {
+            return Some(if job.finished.get().is_some() {"Ассистент · запрос остановлен"}else{"Ассистент · останавливаю…"});
+        }
         Some(match (job.finished.get(),writing) {
             (Some(false),_)=>"Ассистент · открыть сообщение об ошибке",
             (Some(true),true)=>"Файл · открыть результат",
@@ -559,6 +565,8 @@ impl Assistant {
         let targets=Draft{items:if cmd==Command::Send{self.draft.items.clone()}else{Vec::new()},..Default::default()};
         let proposal=Arc::new(std::sync::OnceLock::new());
         let resolved=proposal.clone();
+        let gate=Arc::new(chat::ReplyGate::default());
+        let save_reply=gate.clone();
         let finished=Arc::new(std::sync::OnceLock::new());
         let report=finished.clone();
         let archive = if matches!(cmd, Command::Send | Command::Analyze | Command::Resume(_)) {
@@ -747,6 +755,7 @@ impl Assistant {
                             let _ = env.exception_clear();
                         }
                     }
+                    if cmd==Command::Send && stop.load(Ordering::Acquire){return Err(chat::STOPPED);}
                     let http = chat::http()?;
                     if let Some(p) = pending {
                         p.finish(&http, &mut profile, &stop)?;
@@ -764,7 +773,6 @@ impl Assistant {
                         if recovery {order.write("error","")?;}
                         let analysis = profile
                             .analyze_all(
-                                &http,
                                 &order,
                                 recovery,
                                 &stop,
@@ -785,13 +793,14 @@ impl Assistant {
                     }
                     if cmd == Command::Send {
                         return Ok(Outcome::Answer(profile.ask(
-                            &http,
+                            &stop,
                             &model.ok_or("Выбери модель.")?,
                             &history,
                             &question,
                             &long.iter().chain(file.as_deref()).collect::<Vec<_>>(),
-                            |s| {
-                                let _ = progress.send(Update::Text(s.into()));
+                            |msg| {
+                                if let (Some(t),Update::Status(stage))=(&ticket,&msg){ t.stage(stage); }
+                                let _ = progress.send(msg);
                             },
                         )?));
                     }
@@ -800,6 +809,10 @@ impl Assistant {
                         profile.models(&http)?,
                     ))
                 })();
+                if cmd==Command::Send && (!save_reply.claim() || stop.load(Ordering::Acquire)) {
+                    stop.store(true,Ordering::Release);
+                    result=Err(chat::STOPPED);
+                }
                 if let Ok(Outcome::Answer(answer))=&result{
                     let choices=crate::proposal::decode(answer,&targets,|s|time::parse(s).ok().flatten()).map(|ops|Memo::capture(&ops));
                     let _=resolved.set(choices);
@@ -829,6 +842,8 @@ impl Assistant {
             })
             .map_err(|_| "Не удалось запустить запрос.")?;
         self.job = Some(Rc::new(Job {
+            started:std::time::Instant::now(),
+            gate,
             finished,
             proposal,
             rx,
@@ -910,7 +925,8 @@ impl Assistant {
             question: q.text.clone(),
             caption: q.caption(),
             answer: if self.partial.is_empty() {
-                "Пишет…".into()
+                let elapsed=self.job.as_ref().map_or(0,|j|j.started.elapsed().as_secs());
+                format!("Жду ответ · {}",crate::dictation::clock(elapsed))
             } else {
                 crate::proposal::visible_text(&self.partial).into()
             },
@@ -993,11 +1009,11 @@ impl Views {
                 if s.job.as_ref().is_some_and(|j| {
                     matches!(
                         j.command,
-                        Import | Overview | Estimate | Analyze | ExportJson | ExportTxt
+                        Send | Import | Overview | Estimate | Analyze | ExportJson | ExportTxt
                     )
                 }) =>
             {
-                "Остановить"
+                if s.job.as_ref().is_some_and(|j|j.cancel.load(Ordering::Acquire)) {""}else{"Остановить"}
             }
             Panel::Review => "Применить выбранное",
             Panel::Undo(_,_)=>"Отменить выбранный план",
@@ -1223,6 +1239,7 @@ impl Views {
         let list = view(env, a, self.root.as_obj(), "chat_messages")?;
         env.call_method(&list, "removeAllViews", "()V", &[])?;
         self.answer = None;
+        self.wait_second=None;
         self.decisions.clear();
         self.scroll = None;
         self.follow = None;
@@ -1415,6 +1432,7 @@ impl Ui {
             dirty: false,
             scroll: None,
             answer: None,
+            wait_second: None,
         };
         v.replace(env, s)?;
         v.messages(env, a, s)?;
@@ -1705,6 +1723,12 @@ impl Ui {
             {
                 job.cancel.store(true, Ordering::Release);
                 s.status = "Завершаю текущие запросы…".into();
+            }
+            if c == Action && job.command == Send {
+                if job.gate.claim() {
+                    job.cancel.store(true,Ordering::Release);
+                    s.status="Останавливаю ожидание…".into();
+                }
             }
             if c == Action && job.command == Login {
                 job.cancel.store(true, Ordering::Release);
@@ -2205,12 +2229,17 @@ impl Ui {
             if job.cancel.load(Ordering::Acquire) {
                 continue;
             }
-            match update {
-                Update::Status(msg) => {
-                    s.status = msg;
-                    changed = true;
+            changed |= update.display(&mut s.status,&mut s.partial);
+        }
+        if s.pending.is_some() && s.partial.is_empty() && !job.cancel.load(Ordering::Acquire) {
+            if let Some(v)=views.as_mut().filter(|v|v.panel==Panel::Feed){
+                let seconds=job.started.elapsed().as_secs();
+                if v.wait_second!=Some(seconds){
+                    if let Some(answer)=&v.answer{
+                        set_text(env,answer.as_obj(),&format!("Жду ответ · {}",crate::dictation::clock(seconds)))?;
+                    }
+                    v.wait_second=Some(seconds);
                 }
-                Update::Text(delta) => s.partial.push_str(&delta),
             }
         }
         if changed {

@@ -76,7 +76,9 @@ mod tests {
     #[test]
     fn restore_only_for_active_owner_and_valid_data() {
         let mut list = ModelList::default();
+        assert!(!list.fresh());
         list.update("first".into(), entries());
+        assert!(list.fresh());
         assert!(list.select(1));
         assert!(!list.select(7));
         let json = serde_json::to_string(&list).unwrap();

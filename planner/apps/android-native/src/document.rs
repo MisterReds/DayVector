@@ -536,6 +536,13 @@ mod tests {
         bundle.choose(vec![false, true]).unwrap();
         doc.append(&mut out);
         assert_eq!(out.len(), 2);
+        assert!(!doc.captured);
+        let draft = crate::conversation::Draft {
+            file: Some(std::sync::Arc::new(doc.clone())),
+            ..Default::default()
+        };
+        assert!(draft.caption().contains("00:03.000"));
+        assert!(!draft.caption().contains("00:01.000"));
         assert!(out[0]["text"].as_str().unwrap().contains("00:03.000"));
         assert_eq!(out[1]["image_url"], "data:image/jpeg;base64,/9j/Fw==");
         assert!(doc.follow_up().is_none());

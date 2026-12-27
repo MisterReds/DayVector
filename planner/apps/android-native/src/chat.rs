@@ -2,6 +2,8 @@
 #![cfg_attr(test, allow(dead_code))]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use reqwest::blocking::{Client, RequestBuilder, Response};
+#[path = "chat_wire.rs"]
+mod wire;
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -16,6 +18,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
+#[cfg(target_os = "android")]
+pub(crate) use wire::ReplyGate;
 type R<T> = Result<T, &'static str>;
 const AUTH: &str = "https://auth.openai.com";
 const RESOURCE: &str = "https://api.openai.com/v1";
@@ -25,6 +29,8 @@ const NETWORK: &str = "Нет связи с OpenAI. Проверь сеть и �
 const INVALID: &str = "Не удалось проверить ответ OpenAI. Повтори вход.";
 const LOGIN: &str = "Выйди из ChatGPT и подключись заново.";
 const DENIED: &str = "Нет доступа к моделям. Проверь разрешение на использование плана ChatGPT.";
+pub(crate) const STOPPED: &str =
+    "Ожидание остановлено. Вопрос в редакторе. Отправленные данные могли быть обработаны.";
 const CANCEL: &str = "Вход отменён.";
 const BROKEN: &str = "Связь оборвалась до завершения ответа.";
 const TIMEOUT: &str = "Время ожидания ответа OpenAI истекло.";
@@ -371,8 +377,22 @@ fn send(req: RequestBuilder) -> R<Response> {
     let res = req
         .send()
         .map_err(|e| if e.is_timeout() { TIMEOUT } else { NETWORK })?;
-    match res.status().as_u16() {
-        200 => Ok(res),
+    check_status(res.status().as_u16())?;
+    Ok(res)
+}
+fn response_client() -> R<wire::Transport> {
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|_| NETWORK)?;
+    wire::Transport::new(client)
+}
+fn check_status(status: u16) -> R<()> {
+    match status {
+        200 => Ok(()),
         401 => Err(LOGIN),
         403 => Err(DENIED),
         429 => Err(LIMIT),
@@ -444,12 +464,13 @@ impl Profile {
     }
     pub fn analyze_all(
         &self,
-        http: &Client,
         order: &crate::assignments::Order,
         recovery: bool,
         stop: &AtomicBool,
         progress: impl Fn(crate::full_analysis::Update) + Sync,
     ) -> R<String> {
+        let transport = response_client()?;
+        let endpoint = format!("{RESOURCE}/responses");
         let model = &order.request.model;
         let question = &order.request.question;
         use crate::full_analysis::{is_answer, Update};
@@ -461,49 +482,62 @@ impl Profile {
             |instructions, block| {
                 let body = json!({"model":model,"stream":true,"store":false,"instructions":instructions,
                 "input":[{"role":"user","content":[{"type":"input_text","text":question},{"type":"input_text","text":block}]}]});
-                let response = send(
-                    http.post(format!("{RESOURCE}/responses"))
-                        .bearer_auth(&self.session.as_ref().ok_or(LOGIN)?.access)
-                        .header("Content-Type", "application/json")
-                        .header("Accept", "text/event-stream")
-                        .timeout(Duration::from_secs(300))
-                        .body(body.to_string()),
-                )?;
-                read_stream(response, |s| {
-                    if is_answer(instructions) && !stop.load(Ordering::Acquire) {
-                        progress(Update::Text(s.to_owned()))
-                    }
-                })
+                transport.stream(
+                    &endpoint,
+                    &self.session.as_ref().ok_or(LOGIN)?.access,
+                    body.to_string(),
+                    stop,
+                    |s| {
+                        if is_answer(instructions) && !stop.load(Ordering::Acquire) {
+                            progress(Update::Text(s.to_owned()))
+                        }
+                    },
+                )
             },
         )
     }
     pub fn ask(
         &self,
-        http: &Client,
+        stop: &AtomicBool,
         model: &str,
         history: &[(String, String)],
         message: &str,
         files: &[&crate::document::Document],
-        mut progress: impl FnMut(&str),
+        mut progress: impl FnMut(crate::full_analysis::Update),
     ) -> R<String> {
+        use crate::full_analysis::Update;
+        let transport = response_client()?;
+        let endpoint = format!("{RESOURCE}/responses");
         let body = payload(model, history, message, files);
         let tables: Vec<_> = files.iter().flat_map(|f| f.tables()).collect();
         let wal = files
             .iter()
             .any(|f| f.archive.as_ref().is_some_and(|a| a.wal));
+        let mut step = 0;
         let mut request = |body: &Value, visible: bool| {
-            let response = send(
-                http.post(format!("{RESOURCE}/responses"))
-                    .bearer_auth(&self.session.as_ref().ok_or(LOGIN)?.access)
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "text/event-stream")
-                    .body(body.to_string()),
-            )?;
-            read_stream(response, |s| {
-                if visible {
-                    progress(s)
-                }
-            })
+            if stop.load(Ordering::Acquire) {
+                return Err(STOPPED);
+            }
+            if !tables.is_empty() {
+                step += 1;
+                let stage = match (step, visible) {
+                    (1, _) => "Подбираю таблицы и строки по вопросу…",
+                    (_, true) => "Готовлю ответ по найденным данным…",
+                    _ => "Проверяю выборку по базе…",
+                };
+                progress(Update::Status(stage.into()));
+            }
+            transport.stream(
+                &endpoint,
+                &self.session.as_ref().ok_or(LOGIN)?.access,
+                body.to_string(),
+                stop,
+                |s| {
+                    if visible && !stop.load(Ordering::Acquire) {
+                        progress(Update::Text(s.to_owned()))
+                    }
+                },
+            )
         };
         if tables.is_empty() {
             request(&body, true)

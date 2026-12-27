@@ -9,6 +9,9 @@ fn neighboring_calendar_days() -> Result<()> {
     if let Ok(zone) = std::env::var("DAYVECTOR_CALENDAR_TEST") {
         assert_eq!(std::env::var("TZ")?, zone);
         let epoch = |v: &str| time::parse(v).unwrap().unwrap();
+        let sample = epoch("2026-12-17 12:30");
+        assert_eq!(time::short_date(sample)?, "17.12.2026 в 12:30");
+        assert!(time::heading_date(sample)?.starts_with("Чт, 17 декабря"));
         let cases = if zone == "America/New_York" {
             assert!(time::parse("2026-03-08 02:30").is_err());
             vec![

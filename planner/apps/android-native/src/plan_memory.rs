@@ -195,6 +195,7 @@ mod tests {
             },
         ];
         let memo = Memo::capture(&changes).unwrap();
+        assert_eq!(memo.status(), "Проверить план · 2");
         let bytes = snapshot_plan(
             "owner",
             &[],

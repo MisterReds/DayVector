@@ -43,7 +43,6 @@ impl Ui {
         event: planner_local_store::DayItem,
         now: i64,
         day: TimeSpan,
-        count: usize,
     ) -> Result<()> {
         let label = match event.ends {
             Some(end) if event.at <= now => {
@@ -54,7 +53,6 @@ impl Ui {
                 };
                 format!("Сейчас · до {until}")
             }
-            Some(_) if count <= 1 => return Ok(()),
             Some(_) => format!("Дальше · {}", time::clock(event.at)?),
             None => format!("Срок сегодня · {}", time::clock(event.at)?),
         };
