@@ -35,7 +35,22 @@ target=${triple//-/_}
 export "CARGO_TARGET_${target^^}_LINKER=$llvm/${triple}28-clang"
 export "CC_${target}=$llvm/${triple}28-clang" AR="$llvm/llvm-ar"
 export CARGO_TARGET_DIR=$(realpath -m "${CARGO_TARGET_DIR:-target}")
-cargo build --offline --locked --release -p planner-android-native --target "$triple"
+# Keep Cargo's selected target flags. Encode each extra flag as one argument,
+# including when the build directory contains spaces. Paths in Rust panics
+# otherwise disclose the builder's login and the local registry path.
+build_native() (
+    flag_var="CARGO_TARGET_${target^^}_RUSTFLAGS"
+    if [[ -z "${CARGO_ENCODED_RUSTFLAGS:-}" ]]; then
+        read -r -a flags <<< "${RUSTFLAGS:-${!flag_var:-}}"
+        CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; printf '%s' "${flags[*]}")
+    fi
+    for prefix in "$HOME=/build/home" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$PWD=/dayvector"; do
+        CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$'\x1f'}--remap-path-prefix=$prefix"
+    done
+    export CARGO_ENCODED_RUSTFLAGS
+    cargo build --offline --locked --release -p planner-android-native --target "$triple"
+)
+build_native
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -77,7 +92,10 @@ PY
 "$build/aapt2" link -o raw.apk -I "$ANDROID_HOME/platforms/android-35/android.jar" --manifest AndroidManifest.xml res.zip
 cargo run --manifest-path "$app/../../tools/activity-dex/Cargo.toml" --offline --locked --release -- "$work/classes.dex"
 "$build/dexdump" -c classes.dex
-zip -q -0 raw.apk "$so" classes.dex
+# aapt2 uses a fixed timestamp. Match it and omit UID/GID and extra times.
+chmod 0644 "$so" classes.dex
+TZ=UTC touch -t 198001010000 "$so" classes.dex
+TZ=UTC zip -Xq -0 raw.apk "$so" classes.dex
 "$build/zipalign" -f -P 16 4 raw.apk aligned.apk
 apk=aligned.apk
 if [[ "$mode" == preview ]]; then
@@ -98,15 +116,15 @@ for entry in 'android.app.NativeActivity' 'org.misterreds.dayvector.DocumentActi
     grep -Fq "\"$entry\"" tree.txt
 done
 ! grep -q 'application-debuggable' badging.txt || exit 1
-python3 - "$apk" "$so" "$mode" <<'PY'
-import hashlib,re,sys,zipfile
+python3 - "$apk" "$so" "$mode" "$(cat "$app/../../tools/activity-dex/pinned.sha256")" <<'PY'
+import hashlib,os,re,sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as apk:
     names = apk.namelist()
     assert set(['AndroidManifest.xml','resources.arsc',sys.argv[2]]) <= set(names)
     assert len(set(names))==len(names)
     assert names.count('classes.dex') == 1
     # Only the audited Rust-generated Activity, Service, BackHandler and Receiver are permitted.
-    assert hashlib.sha256(apk.read('classes.dex')).hexdigest() == 'e68028db2a5f8c972c3d06627f616ff92bcc24999bf6b8209b20fa4355fb7efb'
+    assert hashlib.sha256(apk.read('classes.dex')).hexdigest() == sys.argv[4]
     for name in names:
         if name == 'classes.dex':
             continue
@@ -114,6 +132,9 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
         assert name in {'AndroidManifest.xml','resources.arsc',sys.argv[2]} or name.startswith(('res/', 'META-INF/')),name
         b=apk.read(name)
         if name == sys.argv[2] and sys.argv[3] == 'unsigned':
+            home = os.path.expanduser('~')
+            if home not in {'', '/', '~'} and os.fsencode(home + '/') in b:
+                raise SystemExit('Builder home directory found in release candidate.')
             # A shared Cargo target can contain a local integration-test build.
             for url in (b'https://auth.openai.com/api/accounts/authorize',
                         b'https://auth.openai.com/api/accounts/oauth/token',
