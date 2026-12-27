@@ -1,3 +1,5 @@
+#[path = "alarms.rs"]
+mod alarms;
 #[path = "background.rs"]
 mod background;
 #[path="chat_file.rs"]
@@ -61,6 +63,7 @@ fn log_error() {
 }
 
 struct State {
+    reminder_revision: u64,
     activity: NonNull<ANativeActivity>,
     activity_object: GlobalRef,
     looper: NonNull<ALooper>,
@@ -115,6 +118,7 @@ impl State {
         }
         let internal = PathBuf::from(path);
         let mut state = Box::new(Self {
+            reminder_revision:0,
             activity,
             looper,
             timer: unsafe { OwnedFd::from_raw_fd(fd) },
@@ -123,7 +127,9 @@ impl State {
             ui: screens::Ui::with_private_dir(internal),
             file_import: None,
         });
-        let page = if chat_file::is_chat(&mut env,&object)? {
+        let page = if let Some(id) = alarms::opened(&mut env, &object, &state.store)? {
+            screens::Page::Card(Some(id))
+        } else if chat_file::is_chat(&mut env,&object)? {
             match chat_file::shared_text(&mut env,&object) {
                 Ok(Some(text)) => state.ui.open_chat_text(text),
                 other => {
@@ -212,7 +218,13 @@ unsafe extern "C" fn dispatch(fd: c_int, _events: c_int, data: *mut c_void) -> c
         }
         state
             .ui
-            .tick(env, state.activity_object.as_obj(), &mut state.store)
+            .tick(env, state.activity_object.as_obj(), &mut state.store)?;
+        let rev=planner_local_store::reminders::revision();
+        if state.reminder_revision!=rev{
+            state.reminder_revision=rev;
+            alarms::refresh(env,state.activity_object.as_obj())?;
+        }
+        Ok(())
     });
     if result.is_err() {
         if env.exception_check().unwrap_or(false) {
@@ -225,6 +237,10 @@ unsafe extern "C" fn dispatch(fd: c_int, _events: c_int, data: *mut c_void) -> c
 
 unsafe extern "C" fn resume(activity: *mut ANativeActivity) {
     if let Some(s) = unsafe { (*activity).instance.cast::<State>().as_mut() } {
+        s.reminder_revision=0;
+        if let Ok(mut env)=unsafe{JNIEnv::from_raw((*activity).env)}{
+            if env.with_local_frame(32,|env|s.ui.permission_label(env,s.activity_object.as_obj())).is_err(){let _=env.exception_clear();}
+        }
         s.arm(true);
     }
 }

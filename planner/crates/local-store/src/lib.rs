@@ -1,4 +1,5 @@
 pub mod task_import;
+pub mod reminders;
 pub mod sqlite_preview;
 mod assistant;
 mod knowledge;
@@ -50,7 +51,7 @@ impl Store {
         ];
         let Some(pending) = MIGRATIONS
             .get(version.min(5) as usize..)
-            .filter(|_| version <= 19)
+            .filter(|_| version <= 20)
         else {
             return Err(format!("Неподдерживаемая версия базы данных ({version}).").into());
         };
@@ -101,7 +102,9 @@ impl Store {
                 PRAGMA user_version=18;")?;
         }
         if version < 19 { tx.execute_batch(include_str!("migration_019_knowledge.sql"))?; }
+        if version < 20 { tx.execute_batch(include_str!("migration_020_reminders.sql"))?; }
         tx.commit()?;
+        reminders::observe(&db);
         Ok(Self(db))
     }
 

@@ -116,6 +116,9 @@ enum Action {
     AddCheck,
     AddBlock,
     CalendarEvent,
+    ReminderOptions,
+    PickAlert(Option<u16>),
+    AlertAccess,
     RepeatOptions(GlobalRef),
     Repeat(planning_ui::Rule, GlobalRef, GlobalRef),
     Pick(picker::Field),
@@ -173,9 +176,14 @@ struct Card {
     last_values: Vec<String>,
     checkpoint_at: std::time::Instant,
     discard_confirm: Option<Vec<String>>,
+    alert: Option<u16>,
+    saved_alert: Option<u16>,
+    alert_button: GlobalRef,
+    alert_options: GlobalRef,
 }
 #[derive(Default)]
 pub struct Ui {
+    permission_button: Option<GlobalRef>,
     list_offset: usize,
     chat: chat_ui::Assistant,
     chat_views: Option<chat_ui::Views>,
@@ -509,6 +517,9 @@ impl Ui {
             } else if matches!(page, Page::Drafts | Page::Trash) {
                 next.editor_lists(env,a,&root,store,page==Page::Trash)?;
             } else if page == Page::Settings {
+                next.bind(env,a,&root,"notify_access",Action::AlertAccess)?;
+                next.permission_button = Some(named_ref(env,a,&root,"notify_access")?);
+                next.permission_label(env,a)?;
                 next.bind(env,a,&root,"open_chat",Action::Push(Page::Chat))?;
                 for (id, target) in [
                     ("sync_settings", Page::Sync),
@@ -843,6 +854,12 @@ impl Ui {
         parent_id: Option<String>,
     ) -> Result<()> {
         self.bind(env,a,root,"add_block",Action::AddBlock)?;
+        self.bind(env,a,root,"alert_button",Action::ReminderOptions)?;
+        self.bind(env,a,root,"alert_access",Action::AlertAccess)?;
+        self.permission_button=Some(named_ref(env,a,root,"alert_access")?);
+        for (key,minutes) in [("alert_none",None),("alert_now",Some(0)),("alert_5",Some(5)),("alert_10",Some(10)),("alert_15",Some(15)),("alert_30",Some(30)),("alert_60",Some(60)),("alert_1440",Some(1440))]{
+            self.bind(env,a,root,key,Action::PickAlert(minutes))?;
+        }
         self.bind(env,a,root,"calendar_event",Action::CalendarEvent)?;
         let options = named_ref(env, a, root, "repeat_options")?;
         let count = named_ref(env, a, root, "repeat_count")?;
@@ -952,9 +969,14 @@ impl Ui {
             status: get(env,"draft_status")?,
             checkpoint_at: std::time::Instant::now(),
             discard_confirm: None,
+            alert:None, saved_alert:None,
+            alert_button:get(env,"alert_button")?,
+            alert_options:get(env,"alert_options")?,
         };
         if let Some(id) = id {
             let old = store.task_plan(&id)?;
+            card.saved_alert=store.reminder(&id)?;
+            card.alert=card.saved_alert;
             if let Some(l)=store.labels()?.get(&id){
                 set_text(env,card.project.as_obj(),&l.project)?;
                 set_text(env,card.tags.as_obj(),&l.tags.join(", "))?;
@@ -1040,6 +1062,7 @@ impl Ui {
         card.initial = card.inputs(env)?;
         card.recover(env,a,store)?;
         self.card = Some(card);
+        self.permission_label(env,a)?;
         Ok(())
     }
 
@@ -1221,6 +1244,29 @@ impl Ui {
                         Err(e) => set_text(env, card.error.as_obj(), &e.to_string())?,
                     }
                 }
+                Action::ReminderOptions => {
+                    let card=self.card.as_ref().ok_or("No card")?;
+                    let view=card.alert_options.as_obj();
+                    let expand=env.call_method(view,"getVisibility","()I",&[])?.i()?!=0;
+                    visible(env,view,expand)?;
+                    if expand{dawn::hide_keyboard(env,a)?;}
+                }
+                Action::PickAlert(minutes) => {
+                    let card=self.card.as_mut().ok_or("No card")?;
+                    card.alert=*minutes;
+                    visible(env,card.alert_options.as_obj(),false)?;
+                    if minutes.is_some(){
+                        card.checkpoint(env,store,true)?;
+                        if super::alarms::settings(env,a,true).is_err(){let _=env.exception_clear();}
+                    }
+                    self.permission_label(env,a)?;
+                }
+                Action::AlertAccess=>{
+                    if super::alarms::settings(env,a,false).is_err(){
+                        let _=env.exception_clear();
+                        if let Some(b)=&self.permission_button{button_text(env,b.as_obj(),"Открой настройки уведомлений Android")?;}
+                    }
+                }
                 Action::CalendarEvent => {
                     let card=self.card.as_mut().ok_or("No task card")?;
                     set_text(env,card.error.as_obj(),"")?;
@@ -1245,9 +1291,10 @@ impl Ui {
                     let card = self.card.as_ref().ok_or("No task card")?;
                     match card
                         .read(env)
-                        .and_then(|draft| store.commit_series(
+                        .and_then(|draft| store.commit_series_with_reminder(
                             draft, card.base.as_ref(), Some(&card.slot), card.planning(env)?,
                             &card.extra.iter().map(|row| row.separate).collect::<Vec<_>>(),
+                            Some(planner_local_store::reminders::Edit{before:card.saved_alert,after:card.alert}),
                         ))
                     {
                         Ok(saved) => {
@@ -1398,6 +1445,8 @@ impl Card {
                 Ok(())
             })?;
         }
+        values.push("alert".into());
+        values.push(self.alert.map(|m|m.to_string()).unwrap_or_default());
         Ok(values)
     }
 
@@ -1465,5 +1514,28 @@ impl Card {
             checklist,
             parent_id: self.parent_id.clone(),
         })
+    }
+}
+
+impl Ui {
+    pub(super) fn permission_label(&self, env:&mut JNIEnv,a:&JObject)->Result<()>{
+        let Some(b)=&self.permission_button else{return Ok(())};
+        if let Some(c)=&self.card{
+            let caption=match c.alert{
+                None=>"Напоминание · Выкл".to_string(),
+                Some(0)=>"Напомнить в начале".to_string(),
+                Some(60)=>"Напомнить за час".to_string(),
+                Some(1440)=>"Напомнить за день".to_string(),
+                Some(n)=>format!("Напомнить за {n} мин"),
+            };
+            button_text(env,c.alert_button.as_obj(),&caption)?;
+            if c.alert.is_none(){return visible(env,b.as_obj(),false)}
+        }
+        let (message,attention)=super::alarms::status(env,a).unwrap_or_else(|_|{
+            let _=env.exception_clear();
+            ("Проверить уведомления Android",true)
+        });
+        button_text(env,b.as_obj(),message)?;
+        visible(env,b.as_obj(),self.card.is_none()||attention)
     }
 }

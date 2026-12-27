@@ -1,0 +1,47 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:layout_marginVertical="6dp" android:orientation="vertical">
+    <ToggleButton android:id="@+id/alert_button" style="@style/DawnButton"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:drawableStart="@android:drawable/ic_lock_idle_alarm"
+        android:drawableTint="#047467" android:paddingHorizontal="12dp"
+        android:background="@drawable/mist" android:textColor="#065B54"/>
+    <LinearLayout android:id="@+id/alert_options" android:orientation="vertical"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:visibility="gone" android:padding="6dp">
+        <TextView style="@style/PlannerBody" android:text="Перед каждым блоком. Если блоков нет, напомним к сроку. Изменения вступят в силу после сохранения."/>
+        <LinearLayout android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content">
+            <ToggleButton style="@style/DawnButton" android:id="@+id/alert_none"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:textOn="Выключить" android:textOff="Выключить"/>
+            <ToggleButton style="@style/DawnButton" android:id="@+id/alert_now"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:textOn="В начале" android:textOff="В начале"/>
+        </LinearLayout>
+        <LinearLayout android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content">
+            <ToggleButton style="@style/DawnButton" android:id="@+id/alert_5"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:textOn="За 5 мин" android:textOff="За 5 мин"/>
+            <ToggleButton style="@style/DawnButton" android:id="@+id/alert_10"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:textOn="За 10 мин" android:textOff="За 10 мин"/>
+        </LinearLayout>
+        <LinearLayout android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content">
+            <ToggleButton style="@style/DawnButton" android:id="@+id/alert_15"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:textOn="За 15 мин" android:textOff="За 15 мин"/>
+            <ToggleButton style="@style/DawnButton" android:id="@+id/alert_30"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:textOn="За 30 мин" android:textOff="За 30 мин"/>
+        </LinearLayout>
+        <LinearLayout android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content">
+            <ToggleButton style="@style/DawnButton" android:id="@+id/alert_60"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:textOn="За час" android:textOff="За час"/>
+            <ToggleButton style="@style/DawnButton" android:id="@+id/alert_1440"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:textOn="За день" android:textOff="За день"/>
+        </LinearLayout>
+    </LinearLayout>
+    <ToggleButton android:id="@+id/alert_access" style="@style/SettingsRow" android:visibility="gone" android:textColor="@color/planner_overdue"/>
+</LinearLayout>

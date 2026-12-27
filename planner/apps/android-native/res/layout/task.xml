@@ -254,9 +254,10 @@
                             android:textSize="12sp" />
                     </LinearLayout>
                     <include layout="@layout/repeat" />
+                    <include layout="@layout/reminders" />
                     <ToggleButton android:id="@+id/calendar_event" style="@style/DawnButton"
                         android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:textOn="Напоминание в календаре" android:textOff="Напоминание в календаре"
+                        android:textOn="Добавить в календарь Android" android:textOff="Добавить в календарь Android"
                         android:drawableStart="@drawable/ico_week" android:drawablePadding="6dp"
                         android:paddingHorizontal="12dp" android:background="@drawable/mist"
                         android:textColor="@color/planner_text" />

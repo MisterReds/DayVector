@@ -140,8 +140,20 @@ impl Store {
         draft: planner_domain::CardDraft,
         expected: Option<&planner_domain::TaskPlan>,
         slot: Option<&str>,
+        edit: PlanningEdit<'_>,
+        separate: &[bool],
+    ) -> StoreResult<planner_domain::TaskPlan> {
+        self.commit_series_with_reminder(draft, expected, slot, edit, separate, None)
+    }
+
+    pub fn commit_series_with_reminder(
+        &mut self,
+        draft: planner_domain::CardDraft,
+        expected: Option<&planner_domain::TaskPlan>,
+        slot: Option<&str>,
         mut edit: PlanningEdit<'_>,
         separate: &[bool],
+        reminder: Option<super::reminders::Edit>,
     ) -> StoreResult<planner_domain::TaskPlan> {
         use planner_domain::{CardDraft, ChecklistDraft, Title};
         if separate.len() != edit.additional.len() || separate.len() > 15 {
@@ -160,7 +172,13 @@ impl Store {
             }
         }
         if copies.is_empty() {
-            return self.commit_planned(draft, expected, slot, Some(edit));
+            let tx = self.0.transaction()?;
+            let saved = Self::write_card(&tx, draft, expected, slot, Some(edit))?;
+            if let Some(edit) = reminder {
+                super::reminders::write(&tx, &saved.task.id, edit)?;
+            }
+            tx.commit()?;
+            return Ok(saved);
         }
         let mut starts = std::collections::HashSet::new();
         starts.insert(
@@ -178,6 +196,9 @@ impl Store {
         let labels = edit.labels.clone();
         let tx = self.0.transaction()?;
         let saved = Self::write_card(&tx, draft, expected, slot, Some(edit))?;
+        if let Some(edit) = reminder {
+            super::reminders::write(&tx, &saved.task.id, edit)?;
+        }
         for span in copies {
             let copy = CardDraft {
                 id: None,
@@ -199,7 +220,7 @@ impl Store {
                     })
                     .collect::<StoreResult<Vec<_>>>()?,
             };
-            Self::write_card(
+            let added = Self::write_card(
                 &tx,
                 copy,
                 None,
@@ -210,6 +231,16 @@ impl Store {
                     labels: labels.clone(),
                 }),
             )?;
+            if let Some(edit) = reminder {
+                super::reminders::write(
+                    &tx,
+                    &added.task.id,
+                    super::reminders::Edit {
+                        before: None,
+                        after: edit.after,
+                    },
+                )?;
+            }
         }
         tx.commit()?;
         Ok(saved)

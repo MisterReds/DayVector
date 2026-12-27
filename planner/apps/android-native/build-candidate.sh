@@ -44,6 +44,7 @@ so="lib/$abi/libplanner_android_native.so"
 "$llvm/llvm-strip" --strip-unneeded -o "$so" "$CARGO_TARGET_DIR/$triple/release/libplanner_android_native.so"
 "$llvm/llvm-readelf" -Ws "$so" > symbols.txt
 grep -q 'GLOBAL.*ANativeActivity_onCreate' symbols.txt
+grep -q 'GLOBAL.*Java_org_misterreds_dayvector_ReminderReceiver_onReceive' symbols.txt
 "$llvm/llvm-readelf" -lW "$so" | python3 -c 'import sys; segs=[s.split() for s in sys.stdin if s.lstrip().startswith("LOAD ")]; assert segs and all(int(s[-1],16)>=16384 for s in segs)'
 cp -R "$app/res" res
 python3 - "$app/AndroidManifest.xml" "$id" "$code" "$version" "$mode" <<'PY'
@@ -104,8 +105,8 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     assert set(['AndroidManifest.xml','resources.arsc',sys.argv[2]]) <= set(names)
     assert len(set(names))==len(names)
     assert names.count('classes.dex') == 1
-    # Only the audited Rust-generated Activity is permitted.
-    assert hashlib.sha256(apk.read('classes.dex')).hexdigest() == '4a53a673538c25cbe041973b3cf2aa71c8fcad04466ea3b1daaee596a9e8c3ef'
+    # Only the audited Rust-generated Activity, Service and Receiver are permitted.
+    assert hashlib.sha256(apk.read('classes.dex')).hexdigest() == '75b120328b24425b0e69dcf6706bf7e505a8c541822c59271d11ba94e7f57197'
     for name in names:
         if name == 'classes.dex':
             continue
@@ -126,7 +127,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
             if re.search(rb'http://127[.]0[.]0[.]1:[0-9]+/(?:api/accounts|v1)', b):
                 raise SystemExit('Test service found in release candidate.')
         assert not re.search(rb'(?:dex\n|cdex)[0-9]{3}\0|android[/\.]webkit[/\.]WebView',b),name
-    print('Verified native ABI, one pinned Activity and Service DEX and no WebView signature.')
+    print('Verified native ABI, pinned Rust-generated Activity, Service and Receiver DEX and no WebView signature.')
 PY
 mkdir -p "$(dirname "$out")"
 (set -C; cat "$apk" > "$out")

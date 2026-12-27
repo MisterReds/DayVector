@@ -14,6 +14,8 @@ struct Snapshot {
     planning: bool,
     #[serde(default)]
     separate: Vec<bool>,
+    #[serde(default)]
+    alerts: bool,
 }
 
 impl Snapshot {
@@ -29,6 +31,12 @@ impl Snapshot {
         {
             return Err("Неполный черновик".into());
         }
+        if !item.alerts {
+            for row in [&mut item.initial,&mut item.values] {
+                row.extend(["alert".to_owned(),String::new()]);
+            }
+        }
+        if item.values.len()<11+item.ids.len()*2{return Err("Неполный черновик".into())}
         Ok(item)
     }
 }
@@ -77,7 +85,8 @@ impl Card {
         set_text(env, self.tags.as_obj(), &v[offset + 1])?;
         env.call_method(self.more.as_obj(), "removeAllViews", "()V", &[])?;
         self.extra.clear();
-        for (index, pair) in v[offset + 2..].chunks_exact(2).enumerate() {
+        self.alert = v.last().and_then(|m|m.parse::<u16>().ok()).filter(|m|*m<=10080);
+        for (index, pair) in v[offset + 2..v.len()-2].chunks_exact(2).enumerate() {
             let separate = draft.separate.get(index).copied().unwrap_or(false);
             env.with_local_frame(32, |env| self.extra(env, a, &pair[0], &pair[1], separate))?;
         }
@@ -123,6 +132,7 @@ impl Card {
         let result = if dirty {
             let data = Snapshot {
                 planning: true,
+                alerts:true,
                 separate: self.extra.iter().map(|row| row.separate).collect(),
                 initial: self.initial.clone(),
                 values: values.clone(),

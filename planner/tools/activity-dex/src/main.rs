@@ -1,35 +1,50 @@
-//! Host-only writer for a fixed, two-class DEX 035 (Android 9+).
+//! Host-only writer for a fixed, three-class DEX 035 (Android 9+).
 //! Format: https://source.android.com/docs/core/runtime/dex-format
 //! No parser, input bytecode, source compiler or runtime code generation.
 use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
 
-const STRINGS: [&str; 19] = [
-    "<init>",
-    "I",
-    "ILII",
-    "LL",
-    "Landroid/app/NativeActivity;",
-    "Landroid/app/Service;",
-    "Landroid/content/Intent;",
-    "Landroid/os/IBinder;",
-    "Lorg/misterreds/dayvector/AssistantService;",
-    "Lorg/misterreds/dayvector/DocumentActivity;",
-    "V",
-    "VII",
-    "VIIL",
-    "VL",
-    "onActivityResult",
-    "onBind",
-    "onNewIntent",
-    "onStartCommand",
-    "onTimeout",
-];
 const HEADER: u32 = 0x70;
-const TYPES: u32 = HEADER + STRINGS.len() as u32 * 4;
-const PROTOS: u32 = TYPES + 8 * 4;
-const METHODS: u32 = PROTOS + 6 * 12;
-const CLASSES: u32 = METHODS + 9 * 8;
-const DATA: u32 = CLASSES + 2 * 32;
+const ACTIVITY: &str = "Landroid/app/NativeActivity;";
+const SERVICE: &str = "Landroid/app/Service;";
+const RECEIVER: &str = "Landroid/content/BroadcastReceiver;";
+const CONTEXT: &str = "Landroid/content/Context;";
+const INTENT: &str = "Landroid/content/Intent;";
+const BINDER: &str = "Landroid/os/IBinder;";
+const STRING: &str = "Ljava/lang/String;";
+const SYSTEM: &str = "Ljava/lang/System;";
+const ASSISTANT: &str = "Lorg/misterreds/dayvector/AssistantService;";
+const DOCUMENT: &str = "Lorg/misterreds/dayvector/DocumentActivity;";
+const ALARM: &str = "Lorg/misterreds/dayvector/ReminderReceiver;";
+const LIB: &str = "planner_android_native";
+type Proto = (&'static str, &'static [&'static str]);
+type Method = (&'static str, &'static str, Proto);
+const INIT: Proto = ("V", &[]);
+const LOAD: Method = (SYSTEM, "loadLibrary", ("V", &[STRING]));
+const CLASSES: [(&str, &str); 3] = [
+    (ASSISTANT, SERVICE),
+    (DOCUMENT, ACTIVITY),
+    (ALARM, RECEIVER),
+];
+const NATIVE: [(Method, u32); 6] = [
+    ((ASSISTANT, "onBind", (BINDER, &[INTENT])), 0x101),
+    (
+        (ASSISTANT, "onStartCommand", ("I", &[INTENT, "I", "I"])),
+        0x101,
+    ),
+    ((ASSISTANT, "onTimeout", ("V", &["I", "I"])), 0x101),
+    (
+        (DOCUMENT, "onActivityResult", ("V", &["I", "I", INTENT])),
+        0x104,
+    ),
+    ((DOCUMENT, "onNewIntent", ("V", &[INTENT])), 0x104),
+    ((ALARM, "onReceive", ("V", &[CONTEXT, INTENT])), 0x101),
+];
+fn short((ret, args): Proto) -> String {
+    std::iter::once(ret)
+        .chain(args.iter().copied())
+        .map(|s| s.chars().next().unwrap())
+        .collect()
+}
 
 #[derive(Default)]
 struct Dex(Vec<u8>);
@@ -64,9 +79,45 @@ impl Dex {
     }
 }
 fn generate() -> Vec<u8> {
-    let mut d = Dex(vec![0; DATA as usize]);
-    let strings = d.pos();
-    for (i, s) in STRINGS.iter().enumerate() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut methods = vec![LOAD, (ALARM, "<clinit>", INIT)];
+    for (class, parent) in CLASSES {
+        methods.extend([(class, "<init>", INIT), (parent, "<init>", INIT)]);
+    }
+    methods.extend(NATIVE.map(|(m, _)| m));
+    methods.sort();
+    let method = |m: Method| methods.binary_search(&m).unwrap() as u16;
+    let protos = methods
+        .iter()
+        .map(|m| m.2)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let types = methods
+        .iter()
+        .flat_map(|&(class, _, (ret, args))| [class, ret].into_iter().chain(args.iter().copied()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let ty = |name: &str| types.binary_search(&name).unwrap() as u16;
+    let strings = types
+        .iter()
+        .copied()
+        .chain(methods.iter().map(|m| m.1))
+        .chain([LIB])
+        .map(str::to_owned)
+        .chain(protos.iter().copied().map(short))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let string = |s: &str| strings.binary_search_by(|k| k.as_str().cmp(s)).unwrap() as u32;
+    let types_at = HEADER + strings.len() as u32 * 4;
+    let protos_at = types_at + types.len() as u32 * 4;
+    let methods_at = protos_at + protos.len() as u32 * 12;
+    let classes_at = methods_at + methods.len() as u32 * 8;
+    let data = classes_at + CLASSES.len() as u32 * 32;
+    let mut d = Dex(vec![0; data as usize]);
+    for (i, s) in strings.iter().enumerate() {
         assert!(s.is_ascii() && !s.contains('\0'));
         d.put(HEADER + 4 * i as u32, d.pos());
         d.uleb(s.len() as u32);
@@ -74,75 +125,76 @@ fn generate() -> Vec<u8> {
         d.0.push(0);
     }
     d.align();
-    // Types in order: int, NativeActivity, Service, Intent, IBinder,
-    // AssistantService, DocumentActivity, void.
     let params = d.pos();
-    let mut lists = Vec::new();
-    for args in [&[3, 0, 0][..], &[3], &[0, 0], &[0, 0, 3]] {
-        lists.push(d.pos());
+    let mut lists = BTreeMap::new();
+    for &(_, args) in &protos {
+        if args.is_empty() || lists.contains_key(args) {
+            continue;
+        }
+        lists.insert(args, d.pos());
         d.words(&[args.len() as u32]);
-        d.shorts(args);
+        for name in args {
+            d.shorts(&[ty(name)]);
+        }
         d.align();
     }
     let constructor = d.pos();
-    for parent in [1, 0] {
+    for (_, parent) in CLASSES {
         d.shorts(&[1, 1, 1, 0]);
         d.words(&[0, 4]);
-        d.shorts(&[0x1070, parent, 0, 0x000e]); // invoke-direct super(); return-void
+        d.shorts(&[0x1070, method((parent, "<init>", INIT)), 0, 0x000e]);
     }
-    let service = d.pos();
-    // Method indices in each list are delta encoded. Overrides have no code items.
-    for n in [
-        0,
-        0,
-        1,
-        3,
-        2,
-        0x10001,
-        constructor,
-        3,
-        0x101,
-        0,
-        1,
-        0x101,
-        0,
-        1,
-        0x101,
-        0,
-    ] {
-        d.uleb(n);
-    }
-    let activity = d.pos();
-    for n in [
-        0,
-        0,
-        1,
-        2,
-        6,
-        0x10001,
-        constructor + 24,
-        7,
-        0x104,
-        0,
-        1,
-        0x104,
-        0,
-    ] {
-        d.uleb(n);
+    // A broadcast may be the first entry after reboot, before NativeActivity.
+    // const-string v0, LIB; invoke-static {v0}, System.loadLibrary; return-void
+    let clinit = d.pos();
+    d.shorts(&[1, 0, 1, 0]);
+    d.words(&[0, 6]);
+    d.shorts(&[0x001a, string(LIB) as u16, 0x1071, method(LOAD), 0, 0x000e]);
+    let class_data = d.pos();
+    let mut offsets = vec![];
+    for (i, (class, _)) in CLASSES.into_iter().enumerate() {
+        offsets.push(d.pos());
+        let mut native = NATIVE
+            .iter()
+            .filter(|(m, _)| m.0 == class)
+            .copied()
+            .collect::<Vec<_>>();
+        native.sort();
+        for v in [0, 0, 1 + u32::from(class == ALARM), native.len() as u32] {
+            d.uleb(v);
+        }
+        let mut last = 0;
+        if class == ALARM {
+            last = u32::from(method((class, "<clinit>", INIT)));
+            d.uleb(last);
+            d.uleb(0x10008);
+            d.uleb(clinit);
+        }
+        d.uleb(u32::from(method((class, "<init>", INIT))) - last);
+        d.uleb(0x10001);
+        d.uleb(constructor + i as u32 * 24);
+        last = 0;
+        for (m, flags) in native {
+            let index = u32::from(method(m));
+            d.uleb(index - last);
+            d.uleb(flags);
+            d.uleb(0);
+            last = index;
+        }
     }
     d.align();
     let map = d.pos();
     let sections = [
         (0x0000, 1, 0),
-        (0x0001, STRINGS.len() as u32, HEADER),
-        (0x0002, 8, TYPES),
-        (0x0003, 6, PROTOS),
-        (0x0005, 9, METHODS),
-        (0x0006, 2, CLASSES),
-        (0x2002, STRINGS.len() as u32, strings),
-        (0x1001, 4, params),
-        (0x2001, 2, constructor),
-        (0x2000, 2, service),
+        (0x0001, strings.len() as u32, HEADER),
+        (0x0002, types.len() as u32, types_at),
+        (0x0003, protos.len() as u32, protos_at),
+        (0x0005, methods.len() as u32, methods_at),
+        (0x0006, 3, classes_at),
+        (0x2002, strings.len() as u32, data),
+        (0x1001, lists.len() as u32, params),
+        (0x2001, 4, constructor),
+        (0x2000, 3, class_data),
         (0x1000, 1, map),
     ];
     d.words(&[sections.len() as u32]);
@@ -156,33 +208,39 @@ fn generate() -> Vec<u8> {
     for (kind, count, offset) in &sections[1..6] {
         if *kind == 5 {
             head.words(&[0, 0]);
-        } // field_ids
+        }
         head.words(&[*count, *offset]);
     }
-    head.words(&[size - DATA, DATA]);
+    head.words(&[size - data, data]);
     d.0[..HEADER as usize].copy_from_slice(&head.0);
     let mut ids = Dex::default();
-    ids.words(&[1, 4, 5, 6, 7, 8, 9, 10]);
-    ids.words(&[
-        2, 0, lists[0], 3, 4, lists[1], 10, 7, 0, 11, 7, lists[2], 12, 7, lists[3], 13, 7, lists[1],
-    ]);
-    for (class, proto, name) in [
-        (1, 2, 0),
-        (2, 2, 0),
-        (5, 2, 0),
-        (5, 1, 15),
-        (5, 0, 17),
-        (5, 3, 18),
-        (6, 2, 0),
-        (6, 4, 14),
-        (6, 5, 16),
-    ] {
-        ids.shorts(&[class, proto]);
-        ids.words(&[name]);
+    for &name in &types {
+        ids.words(&[string(name)]);
     }
-    ids.words(&[5, 0x11, 2, 0, u32::MAX, 0, service, 0]);
-    ids.words(&[6, 0x11, 1, 0, u32::MAX, 0, activity, 0]);
-    d.0[TYPES as usize..DATA as usize].copy_from_slice(&ids.0);
+    for &p in &protos {
+        ids.words(&[
+            string(&short(p)),
+            u32::from(ty(p.0)),
+            lists.get(p.1).copied().unwrap_or(0),
+        ]);
+    }
+    for (class, name, proto) in &methods {
+        ids.shorts(&[ty(class), protos.binary_search(proto).unwrap() as u16]);
+        ids.words(&[string(name)]);
+    }
+    for ((class, parent), offset) in CLASSES.into_iter().zip(offsets) {
+        ids.words(&[
+            ty(class) as u32,
+            0x11,
+            ty(parent) as u32,
+            0,
+            u32::MAX,
+            0,
+            offset,
+            0,
+        ]);
+    }
+    d.0[types_at as usize..data as usize].copy_from_slice(&ids.0);
     // The DEX 035 file header mandates SHA-1 and Adler-32.
     let signature = digest(&SHA1_FOR_LEGACY_USE_ONLY, &d.0[32..]);
     d.0[12..32].copy_from_slice(signature.as_ref());
@@ -204,30 +262,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_activity_and_service() {
+    fn only_three_constructors_and_receiver_loader() {
         let dex = generate();
-        assert!(STRINGS.windows(2).all(|s| s[0] < s[1]));
         assert_eq!(dex, generate());
-        assert!(dex.len() < 1200);
+        assert!(dex.len() < 1800);
         let read = |i: usize| u32::from_le_bytes(dex[i..i + 4].try_into().unwrap());
         assert_eq!(read(32), dex.len() as u32);
-        assert_eq!(read(96), 2); // class_defs_size
-        assert_eq!(read(88), 9);
-        assert_eq!(read(CLASSES as usize + 8), 2);
-        assert_eq!(read(CLASSES as usize + 40), 1); // NativeActivity
+        assert_eq!(read(96), 3);
+        assert_eq!(read(88), 14);
         let map = read(52) as usize;
         let code = (0..read(map) as usize)
             .map(|n| map + 4 + n * 12)
             .find(|&i| read(i) == 0x2001)
             .unwrap();
-        assert_eq!(read(code + 4), 2);
+        assert_eq!(read(code + 4), 4);
         let start = read(code + 8) as usize;
-        assert_eq!(read(start + 12), 4);
-        assert_eq!(read(start + 16), 0x11070);
-        let start = start + 24;
-        assert_eq!(
-            &dex[start + 16..start + 24],
-            &[0x70, 0x10, 0, 0, 0, 0, 0x0e, 0]
-        );
+        for i in 0..3 {
+            let base = start + i * 24;
+            assert_eq!(read(base + 12), 4);
+            assert_eq!(read(base + 16) & 65535, 0x1070);
+            assert_eq!(read(base + 20), 0xe0000);
+        }
+        assert_eq!(read(start + 72 + 12), 6);
+        assert_eq!(read(start + 72 + 16) & 65535, 0x001a);
+        assert_eq!(read(start + 72 + 20) & 65535, 0x1071);
+        assert_eq!(read(start + 72 + 24), 0xe0000);
     }
 }

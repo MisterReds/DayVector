@@ -16,6 +16,9 @@
             <TextView style="@style/PlannerSection" android:text="На устройстве"/>
             <ToggleButton android:id="@+id/open_drafts" style="@style/SettingsRow" android:textOn="Черновики" android:textOff="Черновики"/>
             <ToggleButton android:id="@+id/open_trash" style="@style/SettingsRow" android:textOn="Корзина" android:textOff="Корзина"/>
+            <TextView style="@style/PlannerSection" android:text="Напоминания"/>
+            <ToggleButton android:id="@+id/notify_access" style="@style/SettingsRow"/>
+            <TextView style="@style/PlannerBody" android:text="Включи напоминание в карточке задачи. При ограничениях Android уведомление может прийти позже."/>
             <TextView style="@style/PlannerSection" android:text="Данные"/>
             <ToggleButton android:id="@+id/open_chat" style="@style/SettingsRow" android:textOn="Ассистент · ChatGPT" android:textOff="Ассистент · ChatGPT"/>
             <ToggleButton android:id="@+id/sync_settings" style="@style/SettingsRow" android:textOn="Синхронизация" android:textOff="Синхронизация"/>
