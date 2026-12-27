@@ -76,6 +76,12 @@ pub(super) struct Screen {
     work: Option<Rc<Work>>,
 }
 impl Screen {
+    pub(super) fn report(r: Receipt) -> Self {
+        Self {
+            chosen: Some(r),
+            ..Self::default()
+        }
+    }
     fn busy(&self) -> bool {
         self.file.is_some() || self.reader.is_some() || self.work.is_some()
     }
@@ -87,7 +93,7 @@ impl Screen {
     }
 }
 fn caption(r: &Receipt) -> String {
-    let date = time::format(r.created).unwrap_or_default();
+    let date = time::short_date(r.created).unwrap_or_default();
     let state = if r.in_trash {
         "В корзине"
     } else {
@@ -106,7 +112,7 @@ impl Ui {
         root: &JObject,
         store: &Store,
     ) -> Result<()> {
-        let s = &self.import;
+        let s = self.import.clone();
         let busy = s.busy();
         let stop = s.work.as_ref().is_some_and(|w| !w.writing);
         let home = !busy && s.chosen.is_none() && s.batch.is_none();
@@ -165,6 +171,20 @@ impl Ui {
                     button_text(env, &el, "Закрыть")?;
                 }
                 self.bind(env, a, root, id, Action::Import(cmd))?;
+            }
+        }
+        if let Some(r) = &s.chosen {
+            if !r.in_trash && !busy {
+                let el = view(env, a, root, "import_inbox")?;
+                visible(env, &el, true)?;
+                button_text(env, &el, "Посмотреть добавленные задачи")?;
+                self.bind(
+                    env,
+                    a,
+                    root,
+                    "import_inbox",
+                    Action::Push(Page::Imported(r.id)),
+                )?;
             }
         }
         if history {

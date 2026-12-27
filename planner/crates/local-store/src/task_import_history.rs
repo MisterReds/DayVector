@@ -3,7 +3,7 @@
 use super::{Hash, Store, ERR, R};
 use crate::StoreResult;
 use ring::digest::{Context, SHA256};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -70,20 +70,38 @@ pub(super) fn record(
     }
     Ok(run)
 }
+fn receipt(r: &rusqlite::Row<'_>) -> rusqlite::Result<Receipt> {
+    Ok(Receipt {
+        id: r.get(0)?,
+        created: r.get(1)?,
+        source: r.get(2)?,
+        added: r.get(3)?,
+        existing: r.get(4)?,
+        skipped: r.get(5)?,
+        in_trash: r.get(6)?,
+    })
+}
+impl super::Batch {
+    pub fn receipt(&self, store: &Store) -> StoreResult<Option<Receipt>> {
+        Ok(store.0.query_row("SELECT id,created,source,added,existing,skipped,in_trash FROM task_import_runs r
+            WHERE fingerprint=? AND (SELECT COUNT(*) FROM task_import_members WHERE run=r.id)=r.added
+            ORDER BY id DESC LIMIT 1",[self.fingerprint],receipt).optional()?)
+    }
+}
 impl Store {
+    pub fn import_receipt(&self, id: i64) -> StoreResult<Option<Receipt>> {
+        Ok(self.0.query_row("SELECT id,created,source,added,existing,skipped,in_trash FROM task_import_runs WHERE id=?",[id],receipt).optional()?)
+    }
+    pub fn imported_ids(&self, id: i64) -> StoreResult<HashSet<String>> {
+        let mut q = self
+            .0
+            .prepare("SELECT task_id FROM task_import_members WHERE run=?")?;
+        let rows = q.query_map([id], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
     pub fn recent_imports(&self) -> StoreResult<Vec<Receipt>> {
         let mut q=self.0.prepare("SELECT id,created,source,added,existing,skipped,in_trash FROM task_import_runs ORDER BY id DESC LIMIT 20")?;
-        let rows = q.query_map([], |r| {
-            Ok(Receipt {
-                id: r.get(0)?,
-                created: r.get(1)?,
-                source: r.get(2)?,
-                added: r.get(3)?,
-                existing: r.get(4)?,
-                skipped: r.get(5)?,
-                in_trash: r.get(6)?,
-            })
-        })?;
+        let rows = q.query_map([], receipt)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     pub fn set_import_trash(&mut self, report: &Receipt) -> R<()> {

@@ -123,7 +123,12 @@ fn group_undo_protects_existing_tasks_new_children_drafts_and_subsequent_edits()
     let batch = read(&source(FIXTURE));
     assert_eq!(batch.apply(&mut db).unwrap(), (4, 1));
     let receipt = db.recent_imports().unwrap().pop().unwrap();
+    assert_eq!(batch.receipt(&db).unwrap(), Some(receipt.clone()));
+    let members = db.imported_ids(receipt.id).unwrap();
+    assert_eq!(members.len(), 4);
+    assert!(!members.contains(&existing.id));
     db.set_import_trash(&receipt).unwrap();
+    assert!(db.import_receipt(receipt.id).unwrap().unwrap().in_trash);
     assert!(!db.hidden_tasks().unwrap().contains(&existing.id));
     db.set_import_trash(&db.recent_imports().unwrap()[0])
         .unwrap();

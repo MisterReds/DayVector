@@ -1,4 +1,4 @@
-use planner_local_store::task_import::Batch;
+use planner_local_store::task_import::{Batch, Receipt};
 #[path = "plan_ui.rs"]
 mod plan_ui;
 #[path = "voice_ui.rs"]
@@ -153,6 +153,7 @@ pub(super) struct Views {
 }
 enum Outcome {
     Import(Batch),
+    Imported(Option<Receipt>),
     Estimate(Prepared),
     Saved(String),
     Attached(Arc<crate::document::Document>, String),
@@ -197,6 +198,8 @@ pub(super) struct Assistant {
     last_json: bool,
     recover: bool,
     batch: Option<Arc<Batch>>,
+    import_request: Option<String>,
+    transferred: Option<Receipt>,
     restored: bool,
     orders: Vec<assignments::Card>,
     report: String,
@@ -579,8 +582,9 @@ impl Assistant {
                     }
                     if cmd==Command::CommitImport {
                         let mut store=Store::open(&path.with_file_name("planner.sqlite3")).map_err(|_|STORAGE)?;
-                        let (added,existing)=batch.ok_or("Открой импорт заново.")?.apply(&mut store)?;
-                        return Ok(Outcome::Saved(format!("Добавлено — {added} · уже было — {existing}. Итог и отмена в настройках → «Импорт задач».")));
+                        let batch=batch.ok_or("Открой импорт заново.")?;
+                        batch.apply(&mut store)?;
+                        return Ok(Outcome::Imported(batch.receipt(&store).ok().flatten()));
                     }
                     if cmd==Command::SaveText {
                         let report=prepared.as_ref().and_then(|p|p.overview.as_deref()).ok_or("Сначала открой обзор базы.")?;
@@ -1077,6 +1081,8 @@ impl Views {
             visible(env, &v, yes)?;
         }
         let with_file = s.draft.file.is_some();
+        let receipt=s.transferred.as_ref().filter(|_|with_file);
+        let outcome=receipt.map(|r|format!("Добавлено {} · совпадений {} · пропущено {}. Кнопка «Итог» откроет историю переноса.",r.added,r.existing,r.skipped));
         for (id, plain, document) in [
             ("chat_plan", "Спланировать день", "План по документу"),
             ("chat_gap", "Перенести задачу", "Краткий пересказ"),
@@ -1094,6 +1100,7 @@ impl Views {
         };
         for (id, value) in [
             ("chat_model", title),
+            ("chat_import", if s.transferred.is_some() { "Итог" } else { "Импорт" }.into()),
             ("chat_action", action.into()),
             (
                 "chat_preview",
@@ -1173,6 +1180,8 @@ impl Views {
             "chat_greeting",
             if login {
                 "Вход в ChatGPT"
+            } else if let Some(r)=receipt {
+                if r.in_trash {"Задачи в корзине"} else {"Перенос завершён"}
             } else if s.active && with_file {
                 "Что сделать с файлом?"
             } else if s.active {
@@ -1186,7 +1195,9 @@ impl Views {
             a,
             root,
             "chat_intro",
-            if s.active && archive.is_some_and(|a| a.database) {
+            if let Some(outcome)=&outcome {
+                outcome
+            } else if s.active && archive.is_some_and(|a| a.database) {
                 "«Импорт» перенесёт задачи на телефон после подтверждения. «Обзор» покажет сводку."
             } else if s.active && archive.is_some() {
                 "Открой «Состав», чтобы выбрать данные для OpenAI."
@@ -1307,6 +1318,10 @@ impl Ui {
     ) -> Result<()> {
         use Command::*;
         self.chat.has_context = has_context(store, self.chat.day).unwrap_or(true);
+        if let Some(last)=self.chat.transferred.take() {
+            self.chat.transferred=store.import_receipt(last.id)?.filter(|v| v.created==last.created);
+            if self.chat.transferred.as_ref()!=Some(&last){self.chat.status.clear();}
+        }
         self.chat.voice.dir = self.private_dir.join("whisper-tiny");
         self.chat.voice.giga_dir = self.private_dir.join("gigaam-v3");
         for (id, c) in [
@@ -1606,17 +1621,13 @@ impl Ui {
             }
             return v.render(env, a, s);
         }
-        let c = if c == Send
+        let requested_import = c == Send
             && s.draft
                 .file
                 .as_ref()
                 .is_some_and(|d| d.tables().next().is_some())
-            && planner_local_store::task_import::is_transfer(&s.draft.text)
-        {
-            Import
-        } else {
-            c
-        };
+            && planner_local_store::task_import::is_transfer(&s.draft.text);
+        let c = if requested_import { Import } else { c };
         if c == Back {
             if let Panel::ConfirmDelete(i) = v.panel {
                 return self.panel(env, a, store, Panel::Detail(i));
@@ -1693,6 +1704,13 @@ impl Ui {
             CommitImport => {}
             Import | Overview | Estimate => {
                 dawn::hide_keyboard(env, a)?;
+                if c==Import {
+                    if let Some(r)=s.transferred.clone(){
+                        self.import=super::import_ui::Screen::report(r);
+                        return self.push_page(env,a,store,Page::Import);
+                    }
+                    s.import_request=requested_import.then(||s.draft.text.clone());
+                }
                 s.prepared = None;
                 s.begin(env, a, path, c, String::new());
             }
@@ -1707,6 +1725,8 @@ impl Ui {
             Contents => return self.panel(env, a, store, Panel::Archive),
             Unfile => {
                 s.draft.file = None;
+                s.transferred=None;
+                s.import_request=None;
             }
             Reject => {
                 s.proposal = None;
@@ -1764,7 +1784,15 @@ impl Ui {
                         s.begin(env, a, path, DeleteOrder(s.orders[i].id), String::new());
                     }
                     Panel::ConfirmImport => {
-                        if s.batch.as_ref().is_some_and(|b|b.to_add()==0){
+                        if let Some(b)=s.batch.as_ref().filter(|b|b.to_add()==0){
+                            s.transferred=b.receipt(store)?;
+                            if s.transferred.is_some() {
+                                s.status="Эти задачи уже перенесены. Открой «Итог».".into();
+                                if s.import_request.take().as_ref()==Some(&s.draft.text){
+                                    s.draft.text.clear();
+                                    v.replace(env,s)?;
+                                }
+                            }
                             return self.panel(env,a,store,Panel::Feed)
                         }
                         s.begin(env, a, path, CommitImport, String::new());
@@ -1836,6 +1864,8 @@ impl Ui {
                             return v.render(env, a, s);
                         }
                         s.history.clear();
+                        s.import_request=None;
+                        s.transferred=None;
                         s.proposal = None;
                         s.draft = Draft::default();
                         v.replace(env, s)?;
@@ -1913,6 +1943,14 @@ impl Ui {
                     .and_then(|items| s.draft.message(&items))
                 {
                     Ok(msg) => {
+                        let mut msg=msg;
+                        if s.draft.file.as_ref().is_some_and(|d| d.tables().next().is_some()){
+                            if let Some(r)=&s.transferred {
+                                if let Some(now)=store.import_receipt(r.id)?.filter(|v|v.created==r.created){
+                                    msg.push_str(&format!("\n\nИтог локального импорта прикреплённой базы в DayVector на момент операции. Добавлено {}, совпадений {}, пропущено {}. Групповая отмена в корзину {}. Эти числа не описывают последующие ручные правки. Не предлагай создать копии уже перенесённых дел.",now.added,now.existing,now.skipped,if now.in_trash{"выполнена"}else{"не выполнялась"}));
+                                }
+                            }
+                        }
                         let Ok(msg) = plan_ui::prompt(&s.draft, &msg) else {
                             s.status = "Сократи список задач.".into();
                             return v.render(env, a, s);
@@ -2029,6 +2067,8 @@ impl Ui {
                         };
                     }
                     s.draft.file = Some(Arc::new(file));
+                    s.transferred=None;
+                    s.import_request=None;
                     if show && s.active && views.as_ref().is_some_and(|v| v.panel == Panel::Feed) {
                         return self.panel(env, a, store, Panel::Archive);
                     }
@@ -2112,10 +2152,29 @@ impl Ui {
             }
             Ok(Outcome::Attached(doc, msg)) => {
                 s.draft.file = Some(doc);
+                s.transferred=None;
+                s.import_request=None;
                 s.last_json = true;
                 s.status = msg;
             }
             Ok(Outcome::Saved(msg)) => s.status = msg,
+            Ok(Outcome::Imported(report)) => {
+                if s.import_request.take().as_ref()==Some(&s.draft.text) {
+                    s.draft.text.clear();
+                    reset=true;
+                }
+                s.status=if let Some(r)=&report {
+                    if s.history.is_empty() {
+                        "В вопрос по этой базе войдут и счётчики переноса.".into()
+                    } else {
+                        format!("Добавлено {} · совпадений {} · пропущено {}. Счётчики войдут в вопрос по базе.",r.added,r.existing,r.skipped)
+                    }
+                } else {
+                    "Задачи сохранены. История и отмена в настройках → «Импорт задач».".into()
+                };
+                s.transferred=report;
+                s.has_context=has_context(store,s.day).unwrap_or(true);
+            }
             Ok(Outcome::Import(batch)) => {
                 if views.is_some() {
                     s.batch = Some(Arc::new(batch));

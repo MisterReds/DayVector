@@ -89,6 +89,7 @@ pub enum Page {
     Overdue,
     Deadlines(i64),
     Children(String),
+    Imported(i64),
     Settings,
     Trash,
     Drafts,
@@ -446,7 +447,7 @@ impl Ui {
             Page::Note(_) => "note",
             Page::Categories => "collection",
             Page::Filtered(_,_) => "inbox",
-            Page::Inbox | Page::Archive | Page::Search(_) | Page::Overdue | Page::Deadlines(_)|Page::Children(_) => "inbox",
+            Page::Inbox | Page::Archive | Page::Search(_) | Page::Overdue | Page::Deadlines(_)|Page::Children(_)|Page::Imported(_) => "inbox",
             Page::Card(_) | Page::NewSubtask(_) | Page::Copy(_) => "task",
             Page::Drafts | Page::Trash => "collection",
             Page::Settings => "settings",
@@ -500,7 +501,7 @@ impl Ui {
                 }
             }
         } else {
-            let main=matches!(page,Page::Today|Page::Day(_)|Page::Inbox|Page::Search(_)|Page::Archive|Page::Filtered(_,_)|Page::Overdue|Page::Deadlines(_)|Page::Children(_));
+            let main=matches!(page,Page::Today|Page::Day(_)|Page::Inbox|Page::Search(_)|Page::Archive|Page::Filtered(_,_)|Page::Overdue|Page::Deadlines(_)|Page::Children(_)|Page::Imported(_));
             if main {
                 next.bind(env,a,&root,"open_settings",Action::Navigate(Page::Settings))?;
                 next.bind(env,a,&root,"nav_overdue",Action::Navigate(Page::Overdue))?;
@@ -683,7 +684,7 @@ impl Ui {
                 let search = view(env, a, &root, "search_bar")?;
                 let switch = view(env, a, &root, "archive_switch")?;
                 let show=view(env,a,&root,"show_search")?;
-                let searchable=!matches!(page,Page::Overdue|Page::Filtered(_,_)|Page::Deadlines(_)|Page::Children(_));
+                let searchable=!matches!(page,Page::Overdue|Page::Filtered(_,_)|Page::Deadlines(_)|Page::Children(_)|Page::Imported(_));
                 visible(env,&show,searchable)?;
                 if searchable {
                     let group=env.new_global_ref(&search)?;
@@ -701,7 +702,7 @@ impl Ui {
                         counts.1 += 1;
                     }
                 }
-                let items = if matches!(page,Page::Deadlines(_)|Page::Children(_)){
+                let items = if matches!(page,Page::Deadlines(_)|Page::Children(_)|Page::Imported(_)){
                     visible(env,&search,false)?;
                     button_text(env,&switch,"‹  Назад")?;
                     next.bind(env,a,&root,"archive_switch",Action::Return)?;
@@ -709,6 +710,9 @@ impl Ui {
                         let by_id:std::collections::HashMap<_,_>=tasks.iter().map(|t|(&t.id,t)).collect();
                         let span=time::day(day)?;
                         dawn::loose_deadlines(store,span,time::now(),&store.blocks_between(span)?)?.into_iter().filter_map(|(id,_)|by_id.get(&id).map(|t|(*t).clone())).collect()
+                    }else if let Page::Imported(run)=page{
+                        let ids=store.imported_ids(run)?;
+                        tasks.iter().filter(|t|ids.contains(&t.id)).cloned().collect()
                     }else if let Page::Children(ref id)=page{
                         tasks.iter().filter(|t|t.parent_id.as_ref()==Some(id)).cloned().collect()
                     }else{vec![]}
@@ -757,6 +761,10 @@ impl Ui {
                     let date=time::format(day)?;
                     set_text(env,&title,&format!("Сроки · {}.{}",&date[8..10],&date[5..7]))?;
                     set_text(env,&empty,"Нет открытых задач со сроком на этот день.")?;
+                }
+                if matches!(page,Page::Imported(_)){
+                    set_text(env,&title,"После импорта")?;
+                    set_text(env,&empty,"Нет доступных задач из этого переноса. Проверь корзину.")?;
                 }
                 if matches!(page,Page::Children(_)){
                     set_text(env,&title,"Подзадачи")?;
