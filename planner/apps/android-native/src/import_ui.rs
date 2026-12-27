@@ -3,7 +3,7 @@
 use super::super::chat_file;
 use super::*;
 use crate::document::Document;
-use planner_local_store::task_import::{Batch, Receipt};
+use planner_local_store::task_import::{Batch, Receipt, RECEIPTS_PER_PAGE};
 use std::{
     path::Path,
     sync::{
@@ -144,12 +144,9 @@ impl Ui {
         let busy = s.busy();
         let stop = s.work.as_ref().is_some_and(|w| !w.writing);
         let home = !busy && s.chosen.is_none() && s.batch.is_none();
-        let runs = if home {
-            store.recent_imports()?
-        } else {
-            vec![]
-        };
-        let history = !runs.is_empty();
+        let count = if home { store.import_count()? } else { 0 };
+        let history = count > 0;
+        let previous = s.batch.as_ref().and_then(|b| b.previous_import());
         let (title, info, cta) = if busy {
             ("Импорт задач", String::new(), String::new())
         } else if let Some(b) = &s.batch {
@@ -158,7 +155,12 @@ impl Ui {
             } else {
                 String::new()
             };
-            ("Проверь перенос", b.preview.clone(), label)
+            let title = if previous.is_some() {
+                "Перенос найден"
+            } else {
+                "Проверь перенос"
+            };
+            (title, b.preview.clone(), label)
         } else if let Some(r) = &s.chosen {
             let label = if r.in_trash {
                 "Вернуть из корзины"
@@ -182,6 +184,18 @@ impl Ui {
             if !t.is_empty() {
                 set_text(env, &el, t)?;
             }
+        }
+        if let Some(r) = previous.filter(|_| !busy) {
+            // Separate this target from the confirmation on the next screen.
+            let el = view(env, a, root, "import_receipt")?;
+            visible(env, &el, true)?;
+            self.bind(
+                env,
+                a,
+                root,
+                "import_receipt",
+                Action::Import(Cmd::Show(r.clone())),
+            )?;
         }
         for (id, show, cmd) in [
             ("import_back", !busy, Cmd::Back),
@@ -220,7 +234,8 @@ impl Ui {
             visible(env, &inbox, true)?;
             self.bind(env, a, root, "import_inbox", Action::Push(Page::Inbox))?;
             let list = view(env, a, root, "import_runs")?;
-            for r in runs {
+            let (offset, _) = self.page_controls(env, a, &list, count, RECEIPTS_PER_PAGE)?;
+            for r in store.imports_from(offset)? {
                 env.with_local_frame(12, |env| -> Result<()> {
                     let el = inflate(env, a, "task_row")?;
                     button_text(env, &el, &caption(&r))?;
@@ -272,11 +287,19 @@ impl Ui {
                 }
             },
             Cmd::Show(r) => {
-                s.status.clear();
-                s.chosen = Some(r);
+                // Leave the preview before showing the receipt. A subsequent
+                // confirmation operates on the group, never on the file.
+                let latest = store.import_receipt(r.id)?;
+                if let Some(now) = latest.filter(|v| v.created == r.created && v.source == r.source)
+                {
+                    *s = Screen::report(now);
+                } else {
+                    s.finish("Этот перенос уже недоступен. Проверь историю импорта.");
+                }
             }
             Cmd::Confirm => {
                 if let Some(batch) = s.batch.take() {
+                    self.list_offset = 0;
                     s.status = "Сохраняю задачи на телефоне…".into();
                     s.work = Some(Work::start(true, move |_| {
                         let (added, existing) =

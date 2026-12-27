@@ -6,6 +6,10 @@
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
             android:orientation="vertical" android:paddingBottom="24dp">
             <TextView android:id="@+id/import_title" style="@style/PlannerTitle" android:textSize="27sp" android:layout_marginTop="8dp"/>
+            <ToggleButton android:id="@+id/import_receipt" style="@style/PlannerPrimaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp"
+                android:layout_marginTop="12dp" android:visibility="gone" android:textAllCaps="false"
+                android:textOn="Открыть результат" android:textOff="Открыть результат"/>
             <TextView android:id="@+id/import_status" style="@style/PlannerBody" android:layout_marginTop="16dp"
                 android:background="@drawable/mist" android:padding="14dp" android:textColor="#075853"
                 android:accessibilityLiveRegion="polite" android:visibility="gone" />

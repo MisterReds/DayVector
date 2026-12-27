@@ -6,7 +6,7 @@ mod fields;
 mod history;
 use super::{sqlite_preview::Table, Labels, PlanningEdit, Store};
 use fields::*;
-pub use history::Receipt;
+pub use history::{Receipt, RECEIPTS_PER_PAGE};
 use planner_domain::{CardDraft, TimeSpan, Title};
 use ring::digest::{Context, SHA256};
 use serde_json::Value;
@@ -36,6 +36,7 @@ pub struct Batch {
     fingerprint: Hash,
     skipped: usize,
     expected: Option<Matches>,
+    previous: Option<Receipt>,
     pub preview: String,
 }
 fn key(s: &str) -> String {
@@ -303,6 +304,7 @@ impl Batch {
             fingerprint: hash.finish().as_ref().try_into().map_err(|_| ERR)?,
             skipped,
             expected: None,
+            previous: None,
             preview,
         })
     }
@@ -428,6 +430,7 @@ impl Batch {
             order,
             skipped,
             expected: None,
+            previous: None,
             fingerprint,
             preview,
         })
@@ -467,30 +470,41 @@ impl Batch {
     /// at commit time, including a parent moved to trash during the preview.
     pub fn compare(mut self, store: &Store) -> R<Self> {
         let tx = store.0.unchecked_transaction().map_err(|_| ERR)?;
-        let seen = history::seen(&tx, &self.fingerprint).map_err(|_| ERR)?;
-        let ids = if seen {
-            vec![Some((String::new(), false)); self.rows.len()]
-        } else {
-            self.match_ids(&tx)?
-        };
+        self.previous = history::matching(&tx, &self.fingerprint).map_err(|_| ERR)?;
+        if let Some(r) = &self.previous {
+            let state = if r.in_trash {
+                "Задачи из этого переноса в корзине"
+            } else {
+                "Эти задачи уже добавлены"
+            };
+            self.preview = format!("{state} · {}.\n\n{}", r.added, self.preview);
+            return Ok(self);
+        }
+        let ids = self.match_ids(&tx)?;
         let existing = ids.iter().flatten().count();
         let add = self.rows.len() - existing;
         let hidden = ids.iter().flatten().filter(|(_, v)| *v).count();
-        let msg = if seen {
-            "Этот перенос уже сохранён. Проверь историю импорта.".to_owned()
+        let note = if hidden > 0 {
+            format!(" · в корзине {hidden}")
         } else {
-            let note = if hidden > 0 {
-                format!(" · в корзине {hidden}")
-            } else {
-                String::new()
-            };
-            format!("Добавим {add} · совпадений {existing}{note}")
+            String::new()
         };
-        self.preview = format!("{msg}\n\n{}", self.preview);
+        self.preview = format!(
+            "Добавим {add} · совпадений {existing}{note}\n\n{}",
+            self.preview
+        );
         self.expected = Some(ids);
         Ok(self)
     }
+    /// Only the group detected during preview. The live receipt is re-read
+    /// before a group action, including after another local edit.
+    pub fn previous_import(&self) -> Option<&Receipt> {
+        self.previous.as_ref()
+    }
     pub fn to_add(&self) -> usize {
+        if self.previous.is_some() {
+            return 0;
+        }
         self.expected.as_ref().map_or(self.rows.len(), |m| {
             m.iter().filter(|x| x.is_none()).count()
         })
@@ -506,8 +520,14 @@ impl Batch {
             .0
             .transaction_with_behavior(super::TransactionBehavior::Immediate)
             .map_err(|_| ERR)?;
-        if history::seen(&tx, &self.fingerprint).map_err(|_| ERR)? {
+        if history::matching(&tx, &self.fingerprint)
+            .map_err(|_| ERR)?
+            .is_some()
+        {
             return Ok((0, self.rows.len()));
+        }
+        if self.previous.is_some() {
+            return Err("Прошлый перенос изменился. Проверь файл заново.");
         }
         let matched = self.match_ids(&tx)?;
         if self

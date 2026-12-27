@@ -18,8 +18,18 @@ pub struct Receipt {
 }
 const CHANGED:&str="После переноса изменились задачи, подзадачи или черновики. Групповое действие отменено. Изменений нет.";
 const STALE: &str = "Этот перенос уже изменился. Открой историю заново.";
-pub(super) fn seen(tx: &Connection, hash: &Hash) -> StoreResult<bool> {
-    Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM task_import_runs r WHERE r.fingerprint=? AND (SELECT COUNT(*) FROM task_import_members WHERE run=r.id)=r.added)",[hash],|r|r.get(0))?)
+pub const RECEIPTS_PER_PAGE: usize = 20;
+
+pub(super) fn matching(tx: &Connection, hash: &Hash) -> StoreResult<Option<Receipt>> {
+    Ok(tx
+        .query_row(
+            "SELECT id,created,source,added,existing,skipped,in_trash FROM task_import_runs r
+         WHERE fingerprint=? AND (SELECT COUNT(*) FROM task_import_members WHERE run=r.id)=r.added
+         ORDER BY id DESC LIMIT 1",
+            [hash],
+            receipt,
+        )
+        .optional()?)
 }
 fn initial(tx: &Connection, id: &str) -> StoreResult<Hash> {
     // The importer writes at most one block and no checklist/mod fields.
@@ -83,9 +93,7 @@ fn receipt(r: &rusqlite::Row<'_>) -> rusqlite::Result<Receipt> {
 }
 impl super::Batch {
     pub fn receipt(&self, store: &Store) -> StoreResult<Option<Receipt>> {
-        Ok(store.0.query_row("SELECT id,created,source,added,existing,skipped,in_trash FROM task_import_runs r
-            WHERE fingerprint=? AND (SELECT COUNT(*) FROM task_import_members WHERE run=r.id)=r.added
-            ORDER BY id DESC LIMIT 1",[self.fingerprint],receipt).optional()?)
+        matching(&store.0, &self.fingerprint)
     }
 }
 impl Store {
@@ -100,8 +108,19 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     pub fn recent_imports(&self) -> StoreResult<Vec<Receipt>> {
-        let mut q=self.0.prepare("SELECT id,created,source,added,existing,skipped,in_trash FROM task_import_runs ORDER BY id DESC LIMIT 20")?;
-        let rows = q.query_map([], receipt)?;
+        self.imports_from(0)
+    }
+    pub fn import_count(&self) -> StoreResult<usize> {
+        Ok(self
+            .0
+            .query_row("SELECT COUNT(*) FROM task_import_runs", [], |r| r.get(0))?)
+    }
+    pub fn imports_from(&self, offset: usize) -> StoreResult<Vec<Receipt>> {
+        let mut q = self.0.prepare(
+            "SELECT id,created,source,added,existing,skipped,in_trash
+             FROM task_import_runs ORDER BY id DESC LIMIT ? OFFSET ?",
+        )?;
+        let rows = q.query_map([RECEIPTS_PER_PAGE, offset], receipt)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     pub fn set_import_trash(&mut self, report: &Receipt) -> R<()> {

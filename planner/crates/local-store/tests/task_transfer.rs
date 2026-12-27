@@ -321,3 +321,65 @@ fn txt_merges_into_a_populated_store_and_undo_never_touch_existing_entries() {
     assert_eq!(store.hidden_tasks().unwrap().len(), 2);
     assert!(store.tasks().unwrap().iter().any(|t| t.id == existing.id));
 }
+
+#[test]
+fn old_imports_reopen_by_content_beyond_the_first_two_pages() {
+    use planner_local_store::{task_import::RECEIPTS_PER_PAGE, PortableImport};
+    let path = std::env::temp_dir().join(format!("dv-history-{}.sqlite", uuid::Uuid::new_v4()));
+    let list = |n: usize| {
+        let text = format!("Тестовый пункт {n}");
+        Batch::from_list(&PortableImport::preview_lines(text.as_bytes()).unwrap()).unwrap()
+    };
+    let total = 2 * RECEIPTS_PER_PAGE + 1;
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.import_count().unwrap(), 0);
+    for i in 0..total {
+        assert_eq!(list(i).apply(&mut store).unwrap(), (1, 0));
+    }
+    let original = list(0).receipt(&store).unwrap().unwrap();
+    store.set_import_trash(&original).unwrap();
+    drop(store);
+
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.import_count().unwrap(), total);
+    let mut rows = store.recent_imports().unwrap();
+    assert_eq!(rows.len(), RECEIPTS_PER_PAGE);
+    rows.extend(store.imports_from(RECEIPTS_PER_PAGE).unwrap());
+    assert_eq!(rows.len(), total - 1);
+    rows.extend(store.imports_from(2 * RECEIPTS_PER_PAGE).unwrap());
+    assert_eq!(rows.len(), total);
+    assert!(rows.windows(2).all(|pair| pair[0].id > pair[1].id));
+    assert!(store.imports_from(total).unwrap().is_empty());
+    let old = list(0).compare(&store).unwrap();
+    assert_eq!(old.to_add(), 0);
+    assert_eq!(old.previous_import(), rows.last());
+    let receipt = old.previous_import().unwrap();
+    assert_eq!(receipt.id, original.id);
+    assert!(receipt.in_trash && old.preview.contains("в корзине"));
+    assert_eq!(old.apply(&mut store).unwrap(), (0, 1));
+    assert_eq!(store.hidden_tasks().unwrap().len(), 1);
+    store.set_import_trash(receipt).unwrap();
+    assert!(store.hidden_tasks().unwrap().is_empty());
+    assert!(store.set_import_trash(receipt).is_err());
+    assert_eq!(
+        list(0).compare(&store).unwrap().previous_import(),
+        Some(&original)
+    );
+    assert_eq!(store.import_count().unwrap(), total);
+    drop(store);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn duplicate_task_titles_do_not_link_to_an_unrelated_import() {
+    use planner_local_store::PortableImport;
+    let mut store = db();
+    let list =
+        |s: &str| Batch::from_list(&PortableImport::preview_lines(s.as_bytes()).unwrap()).unwrap();
+    list("Поездка\nДокументы").apply(&mut store).unwrap();
+    let single = list("Поездка").compare(&store).unwrap();
+    assert_eq!(single.to_add(), 0);
+    assert!(single.previous_import().is_none());
+    assert!(single.receipt(&store).unwrap().is_none());
+    assert_eq!(store.import_count().unwrap(), 1);
+}
