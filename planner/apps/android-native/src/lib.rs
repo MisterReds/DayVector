@@ -47,3 +47,6 @@ mod assignments;
 
 #[cfg(any(target_os = "android", test))]
 mod reply;
+
+#[cfg(any(target_os = "android", test))]
+mod photo;

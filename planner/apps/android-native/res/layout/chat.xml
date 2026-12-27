@@ -76,6 +76,7 @@
         </LinearLayout>
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="bottom">
             <ToggleButton android:id="@+id/chat_add" style="@style/ChatIcon" android:drawableStart="@drawable/ico_plus" android:contentDescription="Прикрепить файл"/>
+            <ToggleButton android:id="@+id/chat_camera" style="@style/ChatIcon" android:drawableStart="@drawable/chat_camera" android:contentDescription="Сфотографировать"/>
             <EditText android:id="@+id/chat_draft" style="@style/DawnEdit" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:paddingVertical="10dp" android:maxLines="4" android:textSize="16sp" android:scrollbars="vertical" android:hint="Сообщение…" android:inputType="textMultiLine|textCapSentences" android:imeOptions="flagNoPersonalizedLearning" android:saveEnabled="false"/>
             <ToggleButton android:id="@+id/chat_mic" style="@style/ChatIcon" android:drawableStart="@drawable/chat_mic" android:contentDescription="Голосовой ввод на русском"/>
             <ToggleButton android:id="@+id/chat_send" style="@style/ChatIcon" android:background="@drawable/chat_circle" android:drawableStart="@drawable/chat_send" android:contentDescription="Отправить"/>

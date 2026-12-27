@@ -1,5 +1,7 @@
 #[path="import_ui.rs"]
 mod import_ui;
+#[path="camera_ui.rs"]
+mod camera_ui;
 #[path="vault_ui.rs"]
 mod vault_ui;
 #[path = "chat_ui.rs"]
@@ -196,6 +198,7 @@ struct Card {
 }
 #[derive(Default)]
 pub struct Ui {
+    camera: Option<camera_ui::Screen>,
     permission_button: Option<GlobalRef>,
     list_offset: usize,
     chat: chat_ui::Assistant,
@@ -1126,6 +1129,9 @@ impl Ui {
     }
 
     pub fn tick(&mut self, env: &mut JNIEnv<'_>, a: &JObject<'_>, store: &mut Store) -> Result<()> {
+        if self.camera.is_some() {
+            return self.poll_camera(env,a,store);
+        }
         if self.refresh_at>0 && time::now()>=self.refresh_at {
             self.refresh_at=time::now()+60;
             if self.grid.as_ref().is_none_or(|g|g.at_top(env).unwrap_or(false) && !g.showing(env).unwrap_or(true)){

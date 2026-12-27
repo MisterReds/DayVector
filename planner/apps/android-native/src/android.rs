@@ -1,3 +1,7 @@
+#[path = "camera_ndk.rs"]
+mod camera_ndk;
+#[path = "camera_image.rs"]
+mod camera_image;
 #[path = "vault_file.rs"]
 mod vault_file;
 #[path = "alarms.rs"]
@@ -249,6 +253,7 @@ unsafe extern "C" fn resume(activity: *mut ANativeActivity) {
 unsafe extern "C" fn pause(activity: *mut ANativeActivity) {
     if let Some(s) = unsafe { (*activity).instance.cast::<State>().as_mut() } {
         s.arm(false);
+        s.ui.stop_camera();
         s.ui.stop_voice();
         if let Ok(mut env) = unsafe { JNIEnv::from_raw((*activity).env) } {
             if env.with_local_frame(32, |env| s.ui.checkpoint(env,&s.store)).is_err() {

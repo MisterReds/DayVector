@@ -32,6 +32,7 @@ const STORAGE: &str = "Не удалось открыть сессию в Androi
 type R<T> = std::result::Result<T, &'static str>;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
+    Camera,
     Mic,
     VoiceCancel,
     VoiceDone,
@@ -1129,6 +1130,7 @@ impl Views {
             ("chat_analyze", ready && !busy),
             ("chat_contents", !busy && s.reader.is_none()),
             ("chat_add", !busy && s.reader.is_none()),
+            ("chat_camera", !busy && s.reader.is_none()),
             ("chat_preview", !busy),
             ("chat_mic", !busy && s.reader.is_none()),
             ("chat_model", feed && ready && !busy),
@@ -1353,6 +1355,7 @@ impl Ui {
             ("chat_preview", Add),
             ("chat_remove", Remove),
             ("chat_add", Files),
+            ("chat_camera", Camera),
             ("chat_clear", Clear),
             ("chat_send", Send),
             ("chat_logout", Logout),
@@ -1662,6 +1665,14 @@ impl Ui {
         }
         s.status.clear();
         match c {
+            Camera => {
+                if s.reader.is_none() {
+                    let replacing=s.draft.file.is_some();
+                    dawn::hide_keyboard(env,a)?;
+                    self.camera=Some(super::camera_ui::Screen::open(env,a,replacing)?);
+                }
+                return Ok(());
+            }
             Orders => {
                 dawn::hide_keyboard(env, a)?;
                 s.begin(env, a, path, Orders, String::new());
@@ -2296,6 +2307,14 @@ impl Ui {
 }
 
 impl Ui {
+    pub(super) fn accept_photo(&mut self, photo:crate::document::Document) {
+        self.chat.draft.file=Some(Arc::new(photo));
+        self.chat.transferred=None;
+        self.chat.import_request=None;
+        self.chat.batch=None;
+        self.chat.prepared=None;
+        self.chat.status="Фото готово. Оно уйдёт в OpenAI, когда ты отправишь сообщение.".into();
+    }
     pub(in crate::android) fn open_chat_text(&mut self, content: String) {
         match crate::conversation::shared_draft(&content) {
             Ok(text) => self.chat.draft.text = text.into(),
