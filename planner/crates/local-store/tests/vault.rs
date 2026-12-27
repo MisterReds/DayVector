@@ -218,3 +218,90 @@ fn same_caption_shows_late_edit_and_new_deadline() {
     assert!(c.local.contains("Срок") && c.incoming.contains("Срок"));
     assert!(!c.local.contains("поезд") && !c.incoming.contains("остров"));
 }
+mod shared_folder {
+    use super::*;
+    use planner_local_store::{FolderMark, FolderPlan, StoreResult};
+    use std::collections::BTreeMap;
+    type Folder = BTreeMap<String, Vec<u8>>;
+    fn check(
+        db: &Store,
+        docs: &Folder,
+        mark: Option<&FolderMark>,
+        pass: &str,
+    ) -> StoreResult<FolderPlan> {
+        let index = db.folder_catalog(docs.keys().map(String::as_str), mark)?;
+        db.preview_folder(index, pass, UTC, |name| Ok(docs.get(name).unwrap().clone()))
+    }
+    fn apply(db: &mut Store, docs: &mut Folder, plan: &FolderPlan, choices: &[bool]) -> FolderMark {
+        assert!(plan.catalog().matches(docs.keys().map(String::as_str)));
+        let update = db.apply_folder(plan, choices, UTC).unwrap();
+        if let Some((name, data)) = update.output {
+            assert!(docs.insert(name, data).is_none());
+        }
+        update.mark
+    }
+    #[test]
+    fn two_parties_converge_without_writing_unchanged_versions() {
+        let (mut a, mut b, mut docs) = (mem(), mem(), Folder::new());
+        let id = a.save_card(task("Работа")).unwrap().task.id;
+        let start = check(&a, &docs, None, PASS).unwrap();
+        assert_eq!(start.local_count(), 1);
+        let am = apply(&mut a, &mut docs, &start, &[]);
+        assert_eq!(docs.len(), 1);
+        let b1 = check(&b, &docs, None, PASS).unwrap();
+        assert!(b.tasks().unwrap().is_empty());
+        assert_eq!(b1.review().report().added, 1);
+        let bm = apply(&mut b, &mut docs, &b1, &[]);
+        assert_eq!(docs.len(), 2);
+        let again = check(&a, &docs, Some(&am), PASS).unwrap();
+        let am = apply(&mut a, &mut docs, &again, &[]);
+        assert_eq!(docs.len(), 2);
+        let mut c = mem();
+        assert!(check(&c, &docs, None, PASS).is_err());
+        a.set_completed(&id, true).unwrap();
+        let mut new = task("Мой вариант");
+        new.id = Some(id);
+        b.save_card(new).unwrap();
+        let ap = check(&a, &docs, Some(&am), PASS).unwrap();
+        let bp = check(&b, &docs, Some(&bm), PASS).unwrap();
+        let bm = apply(&mut b, &mut docs, &bp, &[]);
+        assert!(!ap.catalog().matches(docs.keys().map(String::as_str)));
+        let fix = check(&a, &docs, Some(&am), PASS).unwrap();
+        assert_eq!(fix.review().report().conflicts.len(), 1);
+        let _ = apply(&mut a, &mut docs, &fix, &[true]);
+        let accept = check(&b, &docs, Some(&bm), PASS).unwrap();
+        let _ = apply(&mut b, &mut docs, &accept, &[]);
+        assert_eq!(a.tasks().unwrap(), b.tasks().unwrap());
+        assert_eq!(a.tasks().unwrap()[0].title, "Мой вариант");
+        c.save_card(task("Другое устройство")).unwrap();
+        let new_space = check(&c, &Folder::new(), None, PASS).unwrap();
+        assert!(!new_space.catalog().matches(docs.keys().map(String::as_str)));
+    }
+    #[test]
+    fn wrong_password_replay_rename_and_retry_after_failed_delivery() {
+        let (mut a, mut b, mut docs) = (mem(), mem(), Folder::new());
+        a.save_card(task("Письмо")).unwrap();
+        let p = check(&a, &docs, None, PASS).unwrap();
+        let am = apply(&mut a, &mut docs, &p, &[]);
+        let old = docs.clone();
+        assert!(check(&b, &docs, None, "не тот пароль").is_err());
+        a.save_card(task("Встреча")).unwrap();
+        let p = check(&a, &docs, Some(&am), PASS).unwrap();
+        let lost = a.apply_folder(&p, &[], UTC).unwrap();
+        assert!(lost.output.is_some());
+        assert!(check(&a, &docs, Some(&lost.mark), PASS).is_err());
+        let retry = check(&a, &docs, Some(&am), PASS).unwrap();
+        let current = apply(&mut a, &mut docs, &retry, &[]);
+        assert_eq!(current, lost.mark);
+        assert!(check(&a, &old, Some(&current), PASS).is_err());
+        let newest = docs.keys().last().unwrap().clone();
+        let mut mislabeled = docs.clone();
+        mislabeled.insert(newest, old.values().next().unwrap().clone());
+        assert!(check(&b, &mislabeled, None, PASS).is_err());
+        assert!(b.tasks().unwrap().is_empty());
+        let p = check(&b, &docs, None, PASS).unwrap();
+        b.save_card(task("Локальное изменение")).unwrap();
+        assert!(b.apply_folder(&p, &[], UTC).is_err());
+        assert_eq!(b.tasks().unwrap().len(), 1);
+    }
+}

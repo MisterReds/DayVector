@@ -102,6 +102,16 @@ impl Sealed {
         }
         Self::seal(env, path, origin, ca, plain, ALIAS)
     }
+    // A distinct Keystore key and authenticated purpose. No URL is contacted.
+    const FOLDER: &'static str = "org.misterreds.dayvector.folder.v1";
+    pub fn save_folder(env:&mut JNIEnv,path:&Path,plain:&[u8])->Result<()>{
+        Self::seal(env,path,"https://folder.dayvector.invalid".into(),"",plain,Self::FOLDER)?;
+        Ok(())
+    }
+    pub fn read_folder(env:&mut JNIEnv,path:&Path)->Result<Zeroizing<String>>{
+        let value=Self::load(path,MAX_FILE)?.ok_or("Папка отключена.")?;
+        Ok(Zeroizing::new(value.open(env,Self::FOLDER)?))
+    }
     const CHAT: &'static str = "org.misterreds.dayvector.chat.v1";
     pub fn save_chat(env: &mut JNIEnv, path: &Path, plain: &[u8]) -> Result<()> {
         Self::seal(

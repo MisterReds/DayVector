@@ -1,6 +1,7 @@
 mod vault_crypto;
 pub use vault_crypto::VAULT_LIMIT;
-pub use portable::vault::{VaultPreview,VaultReport,Conflict};
+pub use portable::vault::{VaultPreview, VaultReport, Conflict};
+pub use portable::vault::folder::{FolderCatalog, FolderMark, FolderPlan, FolderWrite};
 pub mod task_import;
 pub mod reminders;
 pub mod sqlite_preview;

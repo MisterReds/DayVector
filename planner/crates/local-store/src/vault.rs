@@ -1,5 +1,7 @@
 //! Protected snapshots and explicit peer exchange. Files are immutable.
 //! Compare logical objects, never replace an SQLite file or copy credentials.
+#[path = "vault_folder.rs"]
+pub(crate) mod folder;
 use super::*;
 use crate::vault_crypto::{self, VAULT_LIMIT};
 use rusqlite::OptionalExtension;
@@ -31,9 +33,11 @@ struct Pack {
     version: u32,
     created: i64,
     sender: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stamp: Option<folder::Stamp>,
     clocks: BTreeMap<String, Clock>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Head {
     hash: Hash,
     clock: Clock,
@@ -390,8 +394,17 @@ fn compare(a: &Fields, b: &Fields, caption: &str) -> String {
     out
 }
 impl Pack {
+    fn decode(bytes: Vec<u8>, password: &str) -> StoreResult<Self> {
+        let mut data = Zeroizing::new(bytes);
+        let n = vault_crypto::open(&mut data, password)?;
+        serde_json::from_slice(&data[..n]).map_err(|_| BAD_VAULT.into())
+    }
     fn verify(&self) -> StoreResult<BTreeMap<String, Hash>> {
-        if self.version != 1 || !uuid(&self.sender) || !instant(self.created) {
+        if self.version != 1
+            || !uuid(&self.sender)
+            || !instant(self.created)
+            || self.stamp.as_ref().is_some_and(|s| !s.valid(&self.sender))
+        {
             return Err(BAD_VAULT.into());
         }
         self.data.validate_with(VAULT_TASKS, VAULT_ROWS)?;
@@ -452,6 +465,7 @@ impl Store {
             created: now,
             version: 1,
             sender: device,
+            stamp: None,
             clocks: heads.into_iter().map(|(id, h)| (id, h.clock)).collect(),
         };
         pack.verify()?;
@@ -465,13 +479,22 @@ impl Store {
         password: &str,
         merge: bool,
     ) -> StoreResult<VaultPreview> {
-        let mut data = Zeroizing::new(bytes);
-        let n = vault_crypto::open(&mut data, password)?;
-        let pack: Pack = serde_json::from_slice(&data[..n]).map_err(|_| BAD_VAULT)?;
-        drop(data);
+        self.preview_pack(Pack::decode(bytes, password)?, merge, None)
+    }
+    fn preview_pack(
+        &self,
+        pack: Pack,
+        merge: bool,
+        folder_device: Option<&str>,
+    ) -> StoreResult<VaultPreview> {
         let incoming = pack.verify()?;
         let tx = self.0.unchecked_transaction()?;
-        let device = identity(&tx)?.unwrap_or_else(|| Uuid::new_v4().to_string());
+        let device = identity(&tx)?
+            .or_else(|| folder_device.map(str::to_owned))
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        if folder_device.is_some_and(|v| v != device) {
+            return Err(STALE.into());
+        }
         let mut report = VaultReport {
             created: pack.created,
             can_restore: !merge
@@ -556,6 +579,15 @@ impl Store {
     /// Apply only the bytes that were previewed. Each concurrent edit requires
     /// an explicit choice (true takes the incoming version, false keeps local).
     pub fn apply_vault(&mut self, preview: &VaultPreview, take: &[bool]) -> StoreResult<()> {
+        self.apply_review(preview, take, None)?;
+        Ok(())
+    }
+    fn apply_review(
+        &mut self,
+        preview: &VaultPreview,
+        take: &[bool],
+        publish: Option<folder::Publish<'_>>,
+    ) -> StoreResult<Option<Vec<u8>>> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -567,7 +599,7 @@ impl Store {
         if identity(&tx)?.is_some_and(|id| id != *device) {
             return Err(STALE.into());
         }
-        let mut heads = if let Some(base) = &preview.base {
+        let heads = if let Some(base) = &preview.base {
             allow_merge(&tx)?;
             let (current, extra) = read_local(&tx, false)?;
             let mut live = local_heads(&tx, &current, &extra, device)?;
@@ -646,9 +678,12 @@ impl Store {
             );
         }
         record(&tx, device, &heads)?;
-        heads.clear();
+        let bytes = match publish {
+            Some(p) => p.encode(heads, written, extra)?,
+            None => None,
+        };
         tx.commit()?;
-        Ok(())
+        Ok(bytes)
     }
 }
 

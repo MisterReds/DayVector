@@ -1,5 +1,7 @@
 //! The Android picker returns one explicit grant. Never accept a backup target
 //! from a shared Intent, a path supplied by a provider or a network URL.
+#[path = "folder_file.rs"]
+pub mod folder;
 use super::{portable_file, Result};
 use jni::{
     objects::{GlobalRef, JObject, JString, JValue},
@@ -20,10 +22,12 @@ use zeroize::Zeroizing;
 pub const REQUEST: i32 = 0x4457;
 type Secret = Zeroizing<String>;
 pub enum Selection {
+    Folder(Secret),
     Write(Arc<Vec<u8>>),
     Read(Secret, bool),
 }
 pub enum Output {
+    Folder(Arc<folder::Pending>),
     Choose(Arc<Vec<u8>>),
     Preview(Arc<VaultPreview>),
     Done(String),
@@ -85,7 +89,10 @@ impl Ticket {
         backup: bool,
     ) -> Result<Rc<Self>> {
         let write = matches!(work, Selection::Write(_));
-        let action = env.new_string(if write {
+        let tree = matches!(work, Selection::Folder(_));
+        let action = env.new_string(if tree {
+            "android.intent.action.OPEN_DOCUMENT_TREE"
+        } else if write {
             "android.intent.action.CREATE_DOCUMENT"
         } else {
             "android.intent.action.OPEN_DOCUMENT"
@@ -95,37 +102,46 @@ impl Ticket {
             "(Ljava/lang/String;)V",
             &[JValue::Object(&action)],
         )?;
-        let cat = env.new_string("android.intent.category.OPENABLE")?;
-        env.call_method(
-            &intent,
-            "addCategory",
-            "(Ljava/lang/String;)Landroid/content/Intent;",
-            &[JValue::Object(&cat)],
-        )?;
-        let ty = env.new_string(if write {
-            "application/octet-stream"
-        } else {
-            "*/*"
-        })?;
-        env.call_method(
-            &intent,
-            "setType",
-            "(Ljava/lang/String;)Landroid/content/Intent;",
-            &[JValue::Object(&ty)],
-        )?;
-        if write {
-            let key = env.new_string("android.intent.extra.TITLE")?;
-            let kind = if backup { "backup" } else { "exchange" };
-            let date = super::time::format(super::time::now())?
-                .replace(' ', "-")
-                .replace(':', "");
-            let name = env.new_string(format!("DayVector-{kind}-{date}.dvault"))?;
+        if tree {
             env.call_method(
                 &intent,
-                "putExtra",
-                "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
-                &[JValue::Object(&key), JValue::Object(&name)],
+                "addFlags",
+                "(I)Landroid/content/Intent;",
+                &[JValue::Int(1 | 2 | 64 | 128)],
             )?;
+        } else {
+            let cat = env.new_string("android.intent.category.OPENABLE")?;
+            env.call_method(
+                &intent,
+                "addCategory",
+                "(Ljava/lang/String;)Landroid/content/Intent;",
+                &[JValue::Object(&cat)],
+            )?;
+            let ty = env.new_string(if write {
+                "application/octet-stream"
+            } else {
+                "*/*"
+            })?;
+            env.call_method(
+                &intent,
+                "setType",
+                "(Ljava/lang/String;)Landroid/content/Intent;",
+                &[JValue::Object(&ty)],
+            )?;
+            if write {
+                let key = env.new_string("android.intent.extra.TITLE")?;
+                let kind = if backup { "backup" } else { "exchange" };
+                let date = super::time::format(super::time::now())?
+                    .replace(' ', "-")
+                    .replace(':', "");
+                let name = env.new_string(format!("DayVector-{kind}-{date}.dvault"))?;
+                env.call_method(
+                    &intent,
+                    "putExtra",
+                    "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+                    &[JValue::Object(&key), JValue::Object(&name)],
+                )?;
+            }
         }
         let ticket = Rc::new(Ticket {
             activity: env.new_global_ref(a)?,
@@ -173,7 +189,9 @@ pub fn received(env: &mut JNIEnv, a: &JObject, result: i32, intent: &JObject) {
                 .l()?,
         );
         let flags = env.call_method(intent, "getFlags", "()I", &[])?.i()?;
-        let need = if matches!(work, Selection::Write(_)) {
+        let need = if matches!(work, Selection::Folder(_)) {
+            1 | 2 | 64
+        } else if matches!(work, Selection::Write(_)) {
             3
         } else {
             1
@@ -188,10 +206,11 @@ pub fn received(env: &mut JNIEnv, a: &JObject, result: i32, intent: &JObject) {
         let place = Document {
             uri: env.new_global_ref(uri)?,
             r: env.new_global_ref(r)?,
-            vm: env.get_java_vm()?,
+            vm: Arc::new(env.get_java_vm()?),
         };
         let path = ticket.path.clone();
         Job::start(true, move || match work {
+            Selection::Folder(pass) => folder::connect(place, path, pass),
             Selection::Read(pass, merge) => {
                 let data=place.read().map_err(|_|"Не удалось прочитать копию до 48 МБ. Проверь доступ и интернет для облачного файла.")?;
                 let store = Store::open(&path)?;
@@ -221,7 +240,7 @@ pub fn received(env: &mut JNIEnv, a: &JObject, result: i32, intent: &JObject) {
 struct Document {
     uri: GlobalRef,
     r: GlobalRef,
-    vm: JavaVM,
+    vm: Arc<JavaVM>,
 }
 impl Document {
     fn name(&self) -> Result<String> {

@@ -1,4 +1,4 @@
-use super::super::vault_file::{Job, Output, Selection, Ticket};
+use super::super::vault_file::{folder, Job, Output, Selection, Ticket};
 use super::*;
 use planner_local_store::VaultPreview;
 use zeroize::Zeroizing;
@@ -10,6 +10,9 @@ pub(super) enum Mode {
     Restore,
     Share,
     Merge,
+    Pair,
+    Sync,
+    Forget,
 }
 impl Mode {
     fn saving(self) -> bool {
@@ -17,6 +20,9 @@ impl Mode {
     }
     fn heading(self) -> (&'static str, &'static str) {
         match self{
+            Self::Pair=>("Общая папка","Задай один пароль на обоих телефонах. Выбери отдельную папку в хранилище. После проверки и подтверждения DayVector запомнит доступ к ней и защитит пароль через Android Keystore."),
+            Self::Sync=>("Сверить изменения","Сравни версии и подтверди обмен."),
+            Self::Forget=>("Отключить папку","На этом телефоне будут удалены сохранённый пароль и подключение. Файлы в папке и записи в планировщике сохранятся."),
             Self::Home=>("Копии и обмен","Выбери папку на телефоне или Google Диск, если он доступен в системном окне. Файл зашифрован паролем."),
             Self::Backup=>("Создать копию","Сохраним план, заметки, напоминания, корзину, черновики и значения полей модов. Файл можно проверить через «Открыть копию» до переноса."),
             Self::Restore=>("Открыть копию","Введи пароль и выбери файл .dvault. После проверки покажем состав. Восстановление доступно только в пустой планировщик."),
@@ -40,6 +46,7 @@ pub(super) struct Screen {
     job: Option<Rc<Job>>,
     ticket: Option<Rc<Ticket>>,
     preview: Option<Arc<VaultPreview>>,
+    folder: Option<Arc<folder::Pending>>,
     choices: Vec<bool>,
     root: Option<GlobalRef>,
 }
@@ -92,17 +99,30 @@ impl Ui {
         let (title, description) = v.mode.heading();
         let busy = v.busy();
         let home = v.mode == Mode::Home;
-        let form = !home && !busy && v.preview.is_none();
-        let preview = v.preview.as_ref();
+        let paired = home && folder::paired(&self.private_dir);
+        let preview = v
+            .preview
+            .as_deref()
+            .or_else(|| v.folder.as_ref().map(|x| x.plan.review()));
+        let forget = v.mode == Mode::Forget && !busy;
+        let form = !home && !busy && preview.is_none() && !forget;
         let conflict = preview.is_some_and(|p| v.choices.len() < p.report().conflicts.len());
         let save = v.mode.saving();
         let verify_only = preview.is_some_and(|p| !p.merging() && !p.report().can_restore);
-        let label = if preview.is_some() {
-            if v.mode == Mode::Merge {
+        let label = if forget {
+            "Отключить папку"
+        } else if preview.is_some() {
+            if v.mode == Mode::Pair {
+                "Подключить и сверить"
+            } else if v.mode == Mode::Sync {
+                "Подтвердить обмен"
+            } else if v.mode == Mode::Merge {
                 "Применить изменения"
             } else {
                 "Восстановить"
             }
+        } else if v.mode == Mode::Pair {
+            "Выбрать папку"
         } else if save {
             "Выбрать место сохранения"
         } else {
@@ -115,7 +135,7 @@ impl Ui {
             ("vault_home", "", home),
             ("vault_busy", "", busy),
             ("vault_input", "", form),
-            ("vault_again", "", form && save),
+            ("vault_again", "", form && (save || v.mode == Mode::Pair)),
             ("vault_review", "", preview.is_some()),
         ] {
             let el = view(env, a, root, id)?;
@@ -126,10 +146,27 @@ impl Ui {
         }
         if let Some(p) = preview {
             let el = view(env, a, root, "vault_review")?;
-            set_text(env, &el, &review(p, &v.choices))?;
+            let mut summary = review(p, &v.choices);
+            if let Some(f) = v.folder.as_ref().filter(|_| !conflict) {
+                let existing = if f.plan.catalog().linked_count() == 0 {
+                    "Создадим первую версию."
+                } else {
+                    "Сохраним новую версию, если есть изменения."
+                };
+                let extra = if v.mode == Mode::Pair {
+                    "\nДоступ и пароль сохранятся на этом устройстве."
+                } else {
+                    ""
+                };
+                summary=format!("Папка «{}»\nНа телефоне записей — {}\n\n{summary}\n\nВ папку попадут все задачи, заметки, напоминания и корзина в зашифрованном виде. {existing}{extra}",f.title,f.plan.local_count());
+            }
+            set_text(env, &el, &summary)?;
         }
         for (id, show, cmd) in [
             ("vault_back", !busy, Cmd::Back),
+            ("vault_pair", home && !paired, Cmd::Choose(Mode::Pair)),
+            ("vault_sync", paired, Cmd::Choose(Mode::Sync)),
+            ("vault_forget", paired, Cmd::Choose(Mode::Forget)),
             ("vault_backup", home, Cmd::Choose(Mode::Backup)),
             ("vault_restore", home, Cmd::Choose(Mode::Restore)),
             ("vault_share", home, Cmd::Choose(Mode::Share)),
@@ -138,10 +175,10 @@ impl Ui {
             ("vault_incoming", conflict, Cmd::Prefer(true)),
             (
                 "vault_continue",
-                form || preview.is_some() && !conflict && !verify_only,
+                form || forget || preview.is_some() && !conflict && !verify_only,
                 Cmd::Continue,
             ),
-            ("vault_cancel", preview.is_some(), Cmd::Cancel),
+            ("vault_cancel", forget || preview.is_some(), Cmd::Cancel),
         ] {
             let el = view(env, a, root, id)?;
             visible(env, &el, show)?;
@@ -170,6 +207,11 @@ impl Ui {
         }
         let path = self.private_dir.join("planner.sqlite3");
         match cmd {
+            Cmd::Choose(Mode::Sync) => {
+                v.mode = Mode::Sync;
+                v.status = "Сравниваю с общей папкой…".into();
+                v.job = Some(folder::use_link(env, a, path, false)?);
+            }
             Cmd::Choose(mode) => {
                 v.mode = mode;
                 v.status.clear();
@@ -182,6 +224,18 @@ impl Ui {
                 v.finish(String::new());
             }
             Cmd::Prefer(remote) => v.choices.push(remote),
+            Cmd::Continue if v.mode == Mode::Forget => {
+                v.status = "Отключаю папку…".into();
+                v.job = Some(folder::use_link(env, a, path, true)?);
+            }
+            Cmd::Continue if v.folder.is_some() => {
+                let Some(folder) = v.folder.take() else {
+                    return Ok(());
+                };
+                let choices = std::mem::take(&mut v.choices);
+                v.status = "Сохраняю изменения и проверяю версию в папке…".into();
+                v.job = Some(Job::start(false, move || folder.apply(&choices))?);
+            }
             Cmd::Continue if v.preview.is_some() => {
                 let Some(p) = v.preview.take() else {
                     return Ok(());
@@ -207,7 +261,9 @@ impl Ui {
                 let pass = Zeroizing::new(text(env, &key)?);
                 let problem = if pass.trim().chars().count() < 12 {
                     Some("Нужно не менее 12 символов.")
-                } else if v.mode.saving() && Zeroizing::new(text(env, &again)?) != pass {
+                } else if (v.mode.saving() || v.mode == Mode::Pair)
+                    && Zeroizing::new(text(env, &again)?) != pass
+                {
                     Some("Пароли не совпали. Повтори пароль.")
                 } else {
                     None
@@ -234,13 +290,22 @@ impl Ui {
                     match Ticket::choose(
                         env,
                         a,
-                        Selection::Read(pass, v.mode == Mode::Merge),
+                        if v.mode == Mode::Pair {
+                            Selection::Folder(pass)
+                        } else {
+                            Selection::Read(pass, v.mode == Mode::Merge)
+                        },
                         path,
                         false,
                     ) {
                         Ok(t) => {
                             v.ticket = Some(t);
-                            v.status = "Выбери файл .dvault".into();
+                            v.status = if v.mode == Mode::Pair {
+                                "Выбери общую папку"
+                            } else {
+                                "Выбери файл .dvault"
+                            }
+                            .into();
                         }
                         Err(_) => {
                             let _ = env.exception_clear();
@@ -288,6 +353,10 @@ impl Ui {
             match result {
                 Err(e) => v.finish(e),
                 Ok(Output::Done(text)) => v.finish(text),
+                Ok(Output::Folder(p)) => {
+                    v.status.clear();
+                    v.folder = Some(p);
+                }
                 Ok(Output::Preview(plan)) => {
                     v.status.clear();
                     v.preview = Some(plan);

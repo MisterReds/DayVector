@@ -15,6 +15,14 @@
                 android:textColor="#075853" android:accessibilityLiveRegion="polite" android:visibility="gone"/>
             <LinearLayout android:id="@+id/vault_home" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
+                <TextView style="@style/PlannerSection" android:text="Два устройства"/>
+                <TextView style="@style/PlannerBody" android:text="Подключи одну папку на двух телефонах. Сверяй задачи и заметки, когда нужно." android:layout_marginVertical="6dp"/>
+                <ToggleButton android:id="@+id/vault_pair" style="@style/SettingsRow"
+                    android:textOn="Подключить папку" android:textOff="Подключить папку"/>
+                <ToggleButton android:id="@+id/vault_sync" style="@style/SettingsRow"
+                    android:textOn="Сверить изменения" android:textOff="Сверить изменения"/>
+                <ToggleButton android:id="@+id/vault_forget" style="@style/SettingsRow"
+                    android:textOn="Отключить папку" android:textOff="Отключить папку"/>
                 <TextView style="@style/PlannerSection" android:text="Резервная копия"/>
                 <TextView style="@style/PlannerBody" android:text="Для нового телефона или чистой установки. Включает задачи, заметки, напоминания, корзину и черновики." android:layout_marginVertical="6dp"/>
                 <ToggleButton android:id="@+id/vault_backup" style="@style/PlannerPrimaryButton"
@@ -22,7 +30,7 @@
                     android:textAllCaps="false" android:textOn="Создать копию" android:textOff="Создать копию"/>
                 <ToggleButton android:id="@+id/vault_restore" style="@style/SettingsRow"
                     android:textOn="Открыть копию" android:textOff="Открыть копию"/>
-                <TextView style="@style/PlannerSection" android:text="Обмен изменениями"/>
+                <TextView style="@style/PlannerSection" android:text="Обмен отдельными файлами"/>
                 <TextView style="@style/PlannerBody" android:text="Сохрани файл на одном устройстве и открой на другом. Если одно дело правили на обоих, выбери нужную версию." android:layout_marginVertical="6dp"/>
                 <ToggleButton android:id="@+id/vault_share" style="@style/SettingsRow"
                     android:textOn="Передать изменения" android:textOff="Передать изменения"/>
@@ -43,7 +51,7 @@
                     android:layout_marginVertical="6dp" android:inputType="textPassword" android:maxLength="256"
                     android:paddingHorizontal="14dp" android:minHeight="54dp" android:hint="Повтори пароль"
                     android:saveEnabled="false" android:singleLine="true" android:importantForAutofill="no"/>
-                <TextView style="@style/PlannerBody" android:text="DayVector не запоминает пароль. Без него открыть файл не получится." android:layout_marginVertical="8dp"/>
+                <TextView style="@style/PlannerBody" android:id="@+id/vault_key_hint" android:text="Сохрани пароль отдельно. Без него открыть файл на новом устройстве не получится." android:layout_marginVertical="8dp"/>
                 <TextView android:id="@+id/vault_error" style="@style/PlannerBody" android:textColor="@color/planner_overdue" android:accessibilityLiveRegion="polite"/>
             </LinearLayout>
             <ProgressBar android:id="@+id/vault_busy" android:layout_width="36dp" android:layout_height="36dp"
