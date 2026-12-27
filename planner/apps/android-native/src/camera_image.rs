@@ -183,11 +183,13 @@ impl Photo {
                 let bytes =
                     JByteArray::from(env.call_method(&data, "toByteArray", "()[B", &[])?.l()?);
                 let raw = env.convert_byte_array(&bytes)?;
-                return Ok(Document::single(
+                let mut doc = Document::single(
                     &format!("Снимок {w}×{h}.jpg"),
                     "image/jpeg",
                     raw,
-                )?);
+                )?;
+                doc.captured = true;
+                return Ok(doc);
             }
             Err(BAD.into())
         })

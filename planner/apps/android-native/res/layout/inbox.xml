@@ -74,7 +74,7 @@
         android:background="@drawable/mist"
         android:layout_marginVertical="10dp">
         <ToggleButton
-            android:id="@+id/open_filters" style="@style/DawnButton"
+            android:id="@+id/open_filters" style="@style/CompactTab"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:textOn="Фильтры"
@@ -83,20 +83,20 @@
             android:paddingHorizontal="1dp"
             android:textSize="12sp" />
         <ToggleButton
-            android:id="@+id/nav_overdue" style="@style/DawnButton"
+            android:id="@+id/nav_overdue" style="@style/CompactTab"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:textOn="Просрочено"
             android:textOff="Просрочено"
-            android:layout_weight="1"
+            android:layout_weight="1.25"
             android:paddingHorizontal="1dp"
             android:textSize="12sp" />
         <ToggleButton
-            android:id="@+id/archive_switch" style="@style/DawnButton"
+            android:id="@+id/archive_switch" style="@style/CompactTab"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:textOn="Завершённые"
-            android:textOff="Завершённые"
+            android:textOn="Готовые"
+            android:textOff="Готовые"
             android:layout_weight="1"
             android:paddingHorizontal="1dp"
             android:textSize="12sp" />

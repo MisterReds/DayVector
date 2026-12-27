@@ -8,7 +8,7 @@ pub(super) struct Proposal {
     pub changes: Vec<PlanChange>,
     pub labels: Vec<String>,
 }
-fn interval(span: TimeSpan) -> Result<String> {
+pub(super) fn interval(span: TimeSpan) -> Result<String> {
     let from = time::format(span.start_utc())?;
     let end = time::format(span.end_utc())?;
     let to = if from.get(..10) == end.get(..10) {

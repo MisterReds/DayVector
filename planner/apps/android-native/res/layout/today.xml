@@ -54,6 +54,7 @@
                 </LinearLayout>
                 <TextView
                     android:id="@+id/today_date" style="@style/PlannerBody"
+                    android:layout_marginEnd="92dp"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text=""

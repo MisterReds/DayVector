@@ -4,11 +4,14 @@
         <TextView android:id="@+id/cam_title" style="@style/PlannerTitle" android:layout_width="0dp" android:layout_weight="1" android:textSize="20sp" android:paddingHorizontal="8dp" android:text="Камера"/>
         <ToggleButton android:id="@+id/cam_reset" style="@style/ChatOption" android:layout_width="wrap_content" android:background="@null" android:layout_marginBottom="0dp" android:textOn="Сбросить" android:textOff="Сбросить" android:visibility="gone"/>
     </LinearLayout>
+    <LinearLayout android:id="@+id/cam_body" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical">
     <FrameLayout android:id="@+id/cam_frame" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:background="#0B1F30">
         <SurfaceView android:id="@+id/cam_surface" android:layout_width="match_parent" android:layout_height="match_parent" android:layout_gravity="center" android:contentDescription="Видоискатель" android:keepScreenOn="true"/>
         <ImageView android:id="@+id/cam_image" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="Снимок для отправки" android:visibility="gone"/>
         <ProgressBar android:id="@+id/cam_wait" android:layout_width="40dp" android:layout_height="40dp" android:layout_gravity="center" android:indeterminateTint="#FFBC54"/>
     </FrameLayout>
+    <ScrollView android:id="@+id/cam_tools" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="0.45">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
     <TextView android:id="@+id/cam_status" style="@style/ChatLabel" android:gravity="center" android:paddingHorizontal="16dp" android:paddingVertical="8dp" android:accessibilityLiveRegion="polite" android:text="Открываю камеру…"/>
     <LinearLayout android:id="@+id/cam_controls" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingHorizontal="12dp" android:visibility="gone">
         <LinearLayout android:id="@+id/cam_edges" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
@@ -37,5 +40,8 @@
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="12dp" android:paddingBottom="8dp" android:gravity="center_vertical">
         <ToggleButton android:id="@+id/cam_retake" style="@style/ChatOption" android:layout_width="0dp" android:layout_weight="1" android:layout_marginEnd="8dp" android:layout_marginBottom="0dp" android:paddingHorizontal="4dp" android:gravity="center" android:visibility="gone" android:textOn="Переснять" android:textOff="Переснять"/>
         <ToggleButton android:id="@+id/cam_action" style="@style/ChatPrimary" android:layout_width="0dp" android:layout_weight="1.25" android:textOn="Сделать снимок" android:textOff="Сделать снимок" android:paddingHorizontal="6dp" android:enabled="false"/>
+    </LinearLayout>
+    </LinearLayout>
+    </ScrollView>
     </LinearLayout>
 </LinearLayout>

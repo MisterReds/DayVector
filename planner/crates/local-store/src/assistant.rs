@@ -6,13 +6,24 @@ use std::collections::HashSet;
 const STALE: &str = "Задача или расписание изменились. Запроси новый план.";
 const CLASH: &str = "Время занято. Сними пересекающиеся пункты или запроси другой план.";
 
+/// Only public fields of a selectable task. Notes, checklists and other task
+/// contents do not belong to this projection. Never cache it across sends.
+#[derive(Debug)]
+pub struct ChatTask {
+    pub id: String,
+    pub title: String,
+    pub done: bool,
+    pub deadline: Option<i64>,
+    pub blocks: Vec<TimeBlock>,
+}
+
 impl Store {
     /// The composer only needs visibility. Do not hydrate every note or task to open chat.
     pub fn has_chat_context(&self, days: &[TimeSpan]) -> StoreResult<bool> {
         let base: bool = self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM knowledge WHERE allowed AND NOT archived)
              OR EXISTS(SELECT 1 FROM tasks WHERE NOT done AND id NOT IN
-                (SELECT id FROM hidden_tasks) AND id NOT IN (SELECT task_id FROM time_blocks))",
+                (SELECT id FROM hidden_tasks))",
             [],
             |row| row.get(0),
         )?;
@@ -31,6 +42,39 @@ impl Store {
             }
         }
         Ok(false)
+    }
+
+    /// One read snapshot ordered like planning::blocks, including tasks outside
+    /// the current week. A completed task is only shown inside a day summary.
+    pub fn chat_tasks(&self) -> StoreResult<Vec<ChatTask>> {
+        let mut q = self.0.prepare(
+            "SELECT t.id, t.title, t.done, t.deadline_utc, b.id, b.start_utc, b.end_utc
+             FROM tasks t LEFT JOIN time_blocks b ON b.task_id=t.id
+             WHERE t.id NOT IN (SELECT id FROM hidden_tasks) AND (NOT t.done OR b.id IS NOT NULL)
+             ORDER BY t.rowid DESC, b.rowid",
+        )?;
+        let mut rows = q.query([])?;
+        let mut tasks = Vec::<ChatTask>::new();
+        while let Some(row) = rows.next()? {
+            let id = row.get::<_, String>(0)?;
+            if tasks.last().is_none_or(|t| t.id != id) {
+                tasks.push(ChatTask {
+                    id: id.clone(),
+                    title: row.get(1)?,
+                    done: row.get(2)?,
+                    deadline: row.get(3)?,
+                    blocks: Vec::new(),
+                });
+            }
+            if let Some(block) = row.get::<_, Option<String>>(4)? {
+                tasks.last_mut().ok_or(STALE)?.blocks.push(TimeBlock {
+                    id: block,
+                    task_id: id,
+                    span: TimeSpan::new(row.get(5)?, row.get(6)?)?,
+                });
+            }
+        }
+        Ok(tasks)
     }
 
     pub fn unplanned_ids(&self) -> StoreResult<HashSet<String>> {
@@ -106,7 +150,7 @@ impl Store {
                     let old = read_plan(&tx, id)?;
                     if old.task.done
                         || old.task.title != target.title
-                        || planning::blocks(&tx, id)? != target.blocks
+                        || planning::blocks(&tx, id)?.as_slice() != target.blocks.as_ref()
                         || tx.query_row(
                             "SELECT EXISTS(SELECT 1 FROM hidden_tasks WHERE id=?)",
                             [id],
@@ -222,7 +266,7 @@ mod tests {
                 task_id: task.id,
                 title: task.title,
                 block_id: blocks.last().map(|b| b.id.clone()),
-                blocks,
+                blocks: blocks.into(),
             },
             span: slot(to),
         }

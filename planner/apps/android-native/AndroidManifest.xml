@@ -25,7 +25,7 @@
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
-        <activity android:name="org.misterreds.dayvector.DocumentActivity" android:exported="false" android:windowSoftInputMode="adjustResize">
+        <activity android:name="org.misterreds.dayvector.DocumentActivity" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" android:exported="false" android:windowSoftInputMode="adjustResize">
             <meta-data android:name="android.app.lib_name" android:value="planner_android_native" />
         </activity>
         <!-- Preserve the launcher component used by previous releases. -->

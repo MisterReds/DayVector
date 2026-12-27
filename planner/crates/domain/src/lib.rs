@@ -129,7 +129,7 @@ pub struct CardDraft {
 pub struct PlanTarget {
     pub task_id: String,
     pub title: String,
-    pub blocks: Vec<TimeBlock>,
+    pub blocks: std::sync::Arc<[TimeBlock]>,
     /// None is valid only for a task without blocks.
     pub block_id: Option<String>,
 }

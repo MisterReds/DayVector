@@ -16,11 +16,15 @@ mod chat;
 
 #[cfg(any(target_os = "android", test))]
 mod conversation;
+#[cfg(any(target_os = "android", test))]
+mod context_picker;
 
 #[cfg(any(target_os = "android", test))]
 mod proposal;
 #[cfg(any(target_os = "android", test))]
 mod document;
+#[cfg(any(target_os = "android", all(target_os="linux", test)))]
+mod file_source;
 
 #[cfg(any(target_os = "android", test))]
 mod voice;

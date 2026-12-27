@@ -6,6 +6,7 @@ pub mod task_import;
 pub mod reminders;
 pub mod sqlite_preview;
 mod assistant;
+pub use assistant::ChatTask;
 mod knowledge;
 pub use knowledge::{Entry,EntryText,EntryFilter};
 mod planning;

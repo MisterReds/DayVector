@@ -9,11 +9,17 @@ use planner_local_store::sqlite_preview::MAX_DB;
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
+    sync::{Arc,atomic::{AtomicBool,Ordering}},
     sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 type ReadResult = std::result::Result<Document, String>;
-pub struct Reader(Receiver<ReadResult>, Instant);
+pub struct Reader(Receiver<ReadResult>, Instant, Arc<AtomicBool>);
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.2.store(true,Ordering::Release);
+    }
+}
 impl Reader {
     pub fn poll(&self) -> Option<ReadResult> {
         match self.0.try_recv() {
@@ -276,6 +282,9 @@ fn read_uri(env: &mut JNIEnv, a: &JObject, uri: &JObject) -> Result<Reader> {
     let r = env.new_global_ref(r)?;
     let vm = env.get_java_vm()?;
     let (tx, rx) = mpsc::channel();
+    let started=Instant::now();
+    let cancel=Arc::new(AtomicBool::new(false));
+    let stopped=cancel.clone();
     std::thread::Builder::new()
         .name("dayvector-document".into())
         .spawn(move || {
@@ -306,21 +315,26 @@ fn read_uri(env: &mut JNIEnv, a: &JObject, uri: &JObject) -> Result<Reader> {
                     )?
                     .l()?;
                 let file = portable_file::owned_file(&mut env, &desc)?;
-                let meta = file.metadata()?;
-                if !meta.is_file() || meta.len() > MAX_DB as u64 {
-                    return Ok(Err("Выбери локальный файл до 512 МБ.".into()));
-                }
+                let (file,size)=match crate::file_source::seekable(file,&cache,MAX_DB,started+Duration::from_secs(84),&stopped){
+                    Ok(pair)=>pair,
+                    Err(e)=>return Ok(Err(match e.kind(){
+                        std::io::ErrorKind::InvalidData=>"Файл больше 512 МБ.",
+                        std::io::ErrorKind::TimedOut=>"Провайдер не успел отдать весь файл. Попробуй локальную копию.",
+                        _=>"Не удалось получить файл. Проверь доступ и свободное место на телефоне."
+                    }.into())),
+                };
+                if stopped.load(Ordering::Acquire){return Ok(Err("Чтение отменено.".into()))}
                 Ok(Document::open(
                     &label,
                     &mime,
                     file,
-                    meta.len() as usize,
+                    size,
                     &cache,
                 ))
             })();
             let _ = tx.send(read.unwrap_or(Err("Не удалось прочитать выбранный файл.".into())));
         })?;
-    Ok(Reader(rx, Instant::now()))
+    Ok(Reader(rx, started, cancel))
 }
 
 // A text share creates a draft in this activity. Never read the clipboard,

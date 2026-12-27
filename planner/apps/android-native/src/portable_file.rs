@@ -112,6 +112,10 @@ impl Import {
             _ => return Ok(None),
         };
         verify_grant(env, activity, &intent, &uri)?;
+        let dir = env.call_method(activity, "getCacheDir", "()Ljava/io/File;", &[])?.l()?;
+        let path = env.call_method(&dir,"getAbsolutePath","()Ljava/lang/String;",&[])?.l()?;
+        let cache=PathBuf::from(string(env,path)?.ok_or("Нет временной папки.")?);
+        let deadline=Instant::now()+Duration::from_secs(9);
         let cancel = env.new_object("android/os/CancellationSignal", "()V", &[])?;
         let cancelled = env.new_global_ref(cancel)?;
         let worker_cancel = cancelled.clone();
@@ -132,21 +136,18 @@ impl Import {
                     &[JValue::Object(uri.as_obj()), JValue::Object(mode.as_ref()), JValue::Object(worker_cancel.as_obj())],
                 )?.l()?;
                 let file = owned_file(&mut env, &desc)?;
-                let meta = file.metadata()?;
-                // Reject pipes and other provider-controlled streams; cap actual reads as well.
-                if !meta.is_file() || meta.len() > PORTABLE_LIMIT as u64 {
-                    return Err("Invalid input size or type".into());
-                }
+                let (file,_)=crate::file_source::seekable(file,&cache,PORTABLE_LIMIT,deadline,&AtomicBool::new(false))?;
                 let mut bytes = Vec::new();
                 file.take((PORTABLE_LIMIT + 1) as u64).read_to_end(&mut bytes)?;
+                if bytes.len()>PORTABLE_LIMIT{return Err("Invalid input size".into())}
                 match format {
                     Format::Snapshot => PortableImport::preview(&bytes),
                     Format::Text => PortableImport::preview_lines(&bytes),
                 }
             })();
             let _ = sender.send(parsed.map(|p| (format, p)).map_err(|_| match format {
-                Format::Snapshot => "Не удалось прочитать архив DayVector. Нужен локальный JSON до 8 МБ.",
-                Format::Text => "Не удалось прочитать список. Нужен локальный TXT (UTF-8) до 8 МБ.",
+                Format::Snapshot => "Не удалось прочитать архив DayVector. Нужен JSON до 8 МБ.",
+                Format::Text => "Не удалось прочитать список. Нужен TXT в UTF-8 до 8 МБ.",
             }));
         })?;
         Ok(Some(Self {

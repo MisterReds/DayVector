@@ -3,6 +3,8 @@ use planner_local_store::task_import::{Batch, Receipt};
 mod plan_ui;
 #[path = "voice_ui.rs"]
 mod voice_ui;
+#[path = "chat_space.rs"]
+mod chat_space;
 use super::super::{background, chat_file, portable_file};
 use crate::full_analysis::{self, Prepared, Update};
 use crate::{
@@ -66,6 +68,7 @@ pub(super) enum Command {
     Model,
     Select(usize),
     ChoicePage(usize),
+    FilterContext(Option<crate::context_picker::Section>, bool),
     Expand(usize),
     More,
     Clear,
@@ -138,12 +141,14 @@ impl Choice {
     }
 }
 pub(super) struct Views {
+    space: chat_space::Space,
     root: GlobalRef,
     feed: GlobalRef,
     viewport: i32,
     draft: GlobalRef,
     panel: Panel,
     choice_page: usize,
+    choices: chat_choices::Choices,
     picked: Vec<Item>,
     options: Vec<Choice>,
     review: Vec<GlobalRef>,
@@ -828,87 +833,9 @@ fn has_context(store: &Store, selected: Option<i64>) -> Result<bool> {
     }
     Ok(store.has_chat_context(&days)?)
 }
-fn attachments(store: &Store, selected: Option<i64>) -> Result<Vec<Item>> {
-    let now = time::now();
-    let hidden = store.hidden_tasks()?;
-    let tasks = store.tasks()?;
-    let mut choices = Vec::new();
-    let today = time::day(now)?;
-    let tomorrow = time::day(today.end_utc())?;
-    let mut dates = vec![
-        (today.start_utc(), "Сегодня".to_string()),
-        (tomorrow.start_utc(), "Завтра".into()),
-    ];
-    if let Some(at) = selected {
-        let date = time::day(at)?;
-        if date != today && date != tomorrow {
-            dates.insert(0, (date.start_utc(), time::format(at)?[..10].to_string()));
-        }
-    }
-    for (at, label) in dates {
-        let day = time::day(at)?;
-        let mut parts = Vec::new();
-        let mut targets = Vec::new();
-        for block in store.blocks_between(day)? {
-            if hidden.contains(&block.task_id) {
-                continue;
-            }
-            if let Some(t) = tasks.iter().find(|t| t.id == block.task_id) {
-                if !t.done {
-                    targets.push(PlanTarget {
-                        task_id: t.id.clone(),
-                        title: t.title.clone(),
-                        blocks: store.task_blocks(&t.id)?,
-                        block_id: Some(block.id.clone()),
-                    });
-                }
-                parts.push(format!(
-                    "{}–{} {}{}",
-                    time::clock(block.span.start_utc())?,
-                    time::clock(block.span.end_utc())?,
-                    if t.done { "✓ " } else { "" },
-                    t.title
-                ));
-            }
-        }
-        if !parts.is_empty() {
-            parts.sort();
-            choices.push(Item {
-                key: format!("day-{}", day.start_utc()),
-                targets,
-                title: label.clone(),
-                text: format!("{} · {}\n{}", label, time::day_label(at)?, parts.join("\n")),
-            });
-        }
-    }
-    for n in store.entries(EntryFilter::Allowed, "")? {
-        if n.allowed && !n.archived {
-            choices.push(Item {
-                key: n.id,
-                targets: vec![],
-                title: n.content.title.clone(),
-                text: format!("«{}»\n{}", n.content.title, n.content.body),
-            });
-        }
-    }
-    let unplanned = store.unplanned_ids()?;
-    for t in &tasks {
-        if unplanned.contains(&t.id) {
-            choices.push(Item {
-                key: format!("task-{}", t.id),
-                title: t.title.clone(),
-                text: format!("Без времени · {}", t.title),
-                targets: vec![PlanTarget {
-                    task_id: t.id.clone(),
-                    title: t.title.clone(),
-                    blocks: vec![],
-                    block_id: None,
-                }],
-            });
-        }
-    }
-    Ok(choices)
-}
+#[path = "chat_choices.rs"]
+mod chat_choices;
+use chat_choices::attachments;
 impl Assistant {
     fn begin(
         &mut self,
@@ -971,6 +898,13 @@ impl Views {
         let ready = !s.catalog.entries.is_empty() && s.active;
         let empty = s.history.is_empty() && s.pending.is_none();
         let feed = self.panel == Panel::Feed;
+        let height=if self.space.height==0{700}else{self.space.height};
+        let composing=feed && s.active && !s.voice.open() && !login;
+        let typing=composing && self.space.keyboard;
+        let short=composing && height<360;
+        let tiny=composing && height<260;
+        let draft_lines=if short {1}else if typing || height<520{2}else{4};
+        int(env,self.draft.as_obj(),"setMaxLines",draft_lines)?;
         let settings = self.panel == Panel::Settings;
         let review_title = format!(
             "Проверить план · {}",
@@ -1020,10 +954,11 @@ impl Views {
             _ => "",
         };
         for (id, yes) in [
+            ("chat_heading_bar", !tiny),
             ("chat_feed", feed),
             (
                 "chat_last_json",
-                feed && s.active
+                feed && s.active && !typing && !short
                     && !busy
                     && s.last_json
                     && s.reader.is_none()
@@ -1050,16 +985,18 @@ impl Views {
             ("chat_reject", self.panel == Panel::Review),
             (
                 "chat_db_tools",
-                !busy
+                !busy && !typing && !tiny
                     && s.reader.is_none()
                     && s.draft
                         .file
                         .as_ref()
                         .is_some_and(|d| d.tables().next().is_some()),
             ),
-            ("chat_contents", archive.is_some()),
+            ("chat_contents", archive.is_some() && !tiny),
+            ("chat_file_section", s.draft.file.is_some()),
             ("chat_file_bar", s.draft.file.is_some()),
             ("chat_panel", !feed),
+            ("plan_picker", self.panel==Panel::Attach),
             ("chat_welcome", empty),
             ("chat_login", !s.active && !busy),
             ("chat_privacy", !s.active && !busy),
@@ -1069,14 +1006,18 @@ impl Views {
             ("chat_more", feed && !busy),
             ("chat_usage", settings && s.active),
             ("chat_logout", settings && s.active),
-            ("chat_action", !action.is_empty()),
+            ("chat_action", !action.is_empty() && !(typing && !busy)),
             ("chat_status", !s.status.is_empty()),
             (
                 "chat_composer",
                 feed && s.active && !login && !s.voice.open(),
             ),
+            ("chat_slot",!tiny || !s.draft.items.is_empty()),
             ("chat_attached", s.has_context || !s.draft.items.is_empty()),
             ("chat_remove", !s.draft.items.is_empty()),
+            ("chat_add",!tiny),
+            ("chat_camera",!tiny),
+            ("chat_mic",!tiny),
         ] {
             let v = view(env, a, root, id)?;
             visible(env, &v, yes)?;
@@ -1108,16 +1049,17 @@ impl Views {
                 if s.draft.items.is_empty() {
                     "План и заметки".into()
                 } else {
-                    Draft {
-                        items: s.draft.items.clone(),
-                        ..Draft::default()
-                    }
-                    .caption()
+                    format!("План · {}",s.draft.items.len())
                 },
             ),
         ] {
             let v = view(env, a, root, id)?;
             button_text(env, &v, &value)?;
+            if id=="chat_preview"{
+                let summary=if s.draft.items.is_empty(){value}else{format!("План и заметки. Выбрано {}",s.draft.items.len())};
+                let desc=env.new_string(summary)?;
+                env.call_method(&v,"setContentDescription","(Ljava/lang/CharSequence;)V",&[JValue::Object(&desc)])?;
+            }
         }
         for (id, enabled) in [
             (
@@ -1158,9 +1100,12 @@ impl Views {
             &s.status
         };
         let status = view(env, a, root, "chat_status")?;
-        visible(env, &status, !info.is_empty())?;
+        int(env,&status,"setMaxLines",if short {1}else if typing {2}else{10})?;
+        visible(env, &status, !info.is_empty() && !tiny)?;
         set_text(env, &status, info)?;
         if let Some(doc) = &s.draft.file {
+            let name=view(env,a,root,"chat_filename")?;
+            int(env,&name,"setMaxLines",if short||typing{1}else{2})?;
             dawn::field(
                 env,
                 a,
@@ -1184,6 +1129,8 @@ impl Views {
                 "Вход в ChatGPT"
             } else if let Some(r)=receipt {
                 if r.in_trash {"Задачи в корзине"} else {"Перенос завершён"}
+            } else if s.active && s.draft.file.as_ref().is_some_and(|f| f.captured) {
+                "При отправке OpenAI получит проверенный снимок без метаданных."
             } else if s.active && with_file {
                 "Что сделать с файлом?"
             } else if s.active {
@@ -1368,7 +1315,17 @@ impl Ui {
         }
         let s = &mut self.chat;
         s.boot(env, &self.private_dir);
+        for (name,section) in chat_choices::SECTIONS {
+            let button=named_ref(env,a,root,name)?;
+            self.clicks.push(Click{button,action:super::Action::Chat(FilterContext(Some(section),false))});
+        }
+        for (name,clear) in [("plan_search",false),("plan_clear",true)]{
+            let button=named_ref(env,a,root,name)?;
+            self.clicks.push(Click{button,action:super::Action::Chat(FilterContext(None,clear))});
+        }
         let mut v = Views {
+            choices:Default::default(),
+            space: Default::default(),
             root: env.new_global_ref(root)?,
             draft: named_ref(env, a, root, "chat_draft")?,
             feed: named_ref(env, a, root, "chat_feed")?,
@@ -1406,8 +1363,17 @@ impl Ui {
         if panel != Panel::Attach || v.panel != Panel::Attach {
             v.choice_page = 0;
             v.picked.clear();
+            v.choices=Default::default();
+            if v.panel==Panel::Attach {
+                dawn::field(env,a,root,"plan_query","")?;
+            }
             if panel == Panel::Attach {
-                v.picked = s.draft.items.clone();
+                match attachments(store,s.day){
+                    Ok(list)=>v.choices.list=list,
+                    Err(_)=>{s.status="Не удалось прочитать записи.".into();return v.render(env,a,s);}
+                }
+                v.picked=s.draft.items.iter().filter(|item|v.choices.list.contains(item)).cloned().collect();
+                if v.picked.len()!=s.draft.items.len(){s.status="Часть записей изменилась. Выбери их заново.".into();}
             }
         }
         v.options.clear();
@@ -1537,25 +1503,8 @@ impl Ui {
                         "Состав базы"
                     } else {"Состав ZIP"}
                 } else {
-                    match attachments(store,s.day){
-                        Ok(list)=>{
-                            let total=list.len();
-                            let start=v.choice_page.min(total.saturating_sub(1)/50*50);
-                            let end=(start+50).min(total);
-                            if total>50{
-                                for (label,offset) in [("← Назад",start.saturating_sub(50)),("Далее →",end)] {
-                                    if offset==start || offset>=total{continue}
-                                    let b=inflate(env,a,"chat_model")?;
-                                    button_text(env,&b,&format!("{label}  ·  {}–{end} из {total}",start+1))?;
-                                    let column=view(env,a,root,"chat_options")?;add(env,&column,&b)?;
-                                    self.clicks.push(Click{button:env.new_global_ref(b)?,action:Action::Chat(Command::ChoicePage(offset))});
-                                }
-                            }
-                            for item in list.into_iter().skip(start).take(50){let checked=v.picked.contains(&item);items.push((item,checked));}
-                        },
-                        Err(_)=>{s.status="Не удалось прочитать записи.".into();return v.render(env,a,s);}
-                    }
-                    info=if items.is_empty(){empty_hint.into()}else{"Выбери план, задачи или записи «Для ИИ».".into()};
+                    items=v.render_choices(env,a,&mut self.clicks)?;
+                    info=if v.choices.list.is_empty(){empty_hint.into()}else{"В запрос попадут только отмеченные строки.".into()};
                     "К сообщению"
                 };
                 for (item,selected) in items {
@@ -1757,6 +1706,10 @@ impl Ui {
             Clear => return self.panel(env, a, store, Panel::ConfirmClear),
             Add => return self.panel(env, a, store, Panel::Attach),
             Remove => s.draft.items.clear(),
+            FilterContext(group,clear)=>{
+                v.refresh_context(env,a,group,clear)?;
+                return self.panel(env,a,store,Panel::Attach);
+            }
             ChoicePage(offset) => {
                 v.capture_choices(env)?;
                 v.choice_page = offset;
@@ -1937,7 +1890,7 @@ impl Ui {
                 if c != Steps
                     && s.draft.file.is_none()
                     && s.draft.items.is_empty()
-                    && attachments(store, s.day).is_ok_and(|items| !items.is_empty())
+                    && s.has_context
                 {
                     return self.panel(env, a, store, Panel::Attach);
                 }
@@ -2028,6 +1981,7 @@ impl Ui {
         }
         let views = &mut self.chat_views;
         if let Some(v) = views {
+            v.measure(env,a,&self.chat)?;
             v.position(env)?;
         }
         let s = &mut self.chat;
@@ -2068,7 +2022,7 @@ impl Ui {
                     });
                     if let Some(db) = file.archive.as_ref().filter(|b| b.database) {
                         s.status = if db.skipped.is_empty() {
-                            "«Импорт» переносит задачи без OpenAI. Вопросы отправляются в OpenAI."
+                            "Импорт на телефоне · Вопросы в OpenAI"
                                 .into()
                         } else {
                             format!(

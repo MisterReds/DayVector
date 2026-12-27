@@ -167,9 +167,24 @@ fn assistant_context_visibility_respects_day_and_note_permission() {
     let day = TimeSpan::new(100, 200).unwrap();
     let later = TimeSpan::new(4000, 5000).unwrap();
     assert!(!db.has_chat_context(&[day]).unwrap());
-    db.commit_planned(card(None, 150), None, None, None).unwrap();
+    let saved = db
+        .commit_planned(card(None, 150), None, None, None)
+        .unwrap();
+    assert!(db.has_chat_context(&[day]).unwrap());
+    // A single scheduled block is selectable from any day, including the past.
+    assert!(db.has_chat_context(&[later]).unwrap());
+    db.schedule(&saved.task.id, TimeSpan::new(20, 80).unwrap())
+        .unwrap();
+    let tasks = db.chat_tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].blocks, db.task_blocks(&saved.task.id).unwrap());
+    assert_eq!(tasks[0].deadline, Some(1800000000));
+    db.set_completed(&saved.task.id, true).unwrap();
     assert!(db.has_chat_context(&[day]).unwrap());
     assert!(!db.has_chat_context(&[later]).unwrap());
+    db.trash_local(&saved.task.id).unwrap();
+    assert!(db.chat_tasks().unwrap().is_empty());
+    assert!(!db.has_chat_context(&[day]).unwrap());
     let note = planner_local_store::EntryText {
         title: "Title".into(),
         kind: "note".into(),

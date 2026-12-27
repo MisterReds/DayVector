@@ -1,12 +1,12 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage" android:padding="0dp">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="6dp" android:minHeight="60dp" android:gravity="center_vertical">
+    <LinearLayout android:id="@+id/chat_heading_bar" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="6dp" android:minHeight="60dp" android:gravity="center_vertical">
         <ToggleButton android:id="@+id/chat_back" style="@style/ChatIcon" android:drawableStart="@drawable/ico_back" android:contentDescription="Назад"/>
         <ToggleButton android:id="@+id/chat_model" style="@style/ChatOption" android:layout_width="0dp" android:layout_weight="1" android:layout_marginBottom="0dp" android:background="@null" android:paddingHorizontal="4dp" android:maxLines="2" android:ellipsize="end" android:textSize="17sp"/>
+        <ToggleButton android:id="@+id/chat_orders" style="@style/ChatIcon" android:drawableStart="@drawable/chat_steps" android:contentDescription="Поручения" android:visibility="gone"/>
         <ToggleButton android:id="@+id/chat_clear" style="@style/ChatIcon" android:drawableStart="@drawable/chat_new" android:contentDescription="Новый чат"/>
         <ToggleButton android:id="@+id/chat_more" style="@style/ChatIcon" android:drawableStart="@drawable/chat_more" android:contentDescription="Настройки чата"/>
     </LinearLayout>
     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#E7E9E5"/>
-    <ToggleButton android:id="@+id/chat_orders" style="@style/ChatOption" android:layout_marginHorizontal="16dp" android:layout_marginTop="8dp" android:minHeight="48dp" android:drawableEnd="@drawable/chat_up" android:textOn="Поручения" android:textOff="Поручения" android:visibility="gone"/>
     <ToggleButton android:id="@+id/chat_last_json" style="@style/ChatOption" android:layout_marginHorizontal="16dp" android:layout_marginTop="8dp" android:minHeight="48dp" android:drawableEnd="@drawable/chat_up" android:textOn="Открыть последний JSON" android:textOff="Открыть последний JSON" android:visibility="gone"/>
     <ScrollView android:id="@+id/chat_feed" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:fillViewport="true">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingHorizontal="18dp" android:paddingVertical="12dp">
@@ -36,6 +36,24 @@
                 <ToggleButton android:id="@+id/voice_external" style="@style/ChatOption" android:drawableEnd="@drawable/chat_up" android:textOn="Открыть ChatGPT" android:textOff="Открыть ChatGPT"/>
             </LinearLayout>
             <TextView android:id="@+id/chat_info" style="@style/PlannerBody" android:paddingVertical="14dp" android:lineSpacingExtra="3dp"/>
+            <LinearLayout android:id="@+id/plan_picker" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:background="@drawable/chat_tile">
+                    <EditText android:id="@+id/plan_query" style="@style/DawnEdit" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                        android:singleLine="true" android:paddingHorizontal="12dp" android:inputType="text" android:imeOptions="actionDone|flagNoPersonalizedLearning" android:saveEnabled="false" android:hint="Название, дата, текст"/>
+                    <ToggleButton android:id="@+id/plan_clear" style="@style/ChatIcon" android:drawableStart="@drawable/chat_close" android:contentDescription="Очистить поиск"/>
+                    <ToggleButton android:id="@+id/plan_search" style="@style/PlannerSecondaryButton" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minHeight="48dp" android:textAllCaps="false" android:textOn="Найти" android:textOff="Найти"/>
+                </LinearLayout>
+                <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:scrollbars="none" android:layout_marginVertical="8dp">
+                    <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content">
+                        <ToggleButton android:id="@+id/plan_all" style="@style/ContextSection" android:textOff="Все" android:textOn="Все"/>
+                        <ToggleButton android:id="@+id/plan_chosen" style="@style/ContextSection" android:textOff="Выбрано" android:textOn="Выбрано"/>
+                        <ToggleButton android:id="@+id/plan_tasks" style="@style/ContextSection" android:textOff="Задачи" android:textOn="Задачи"/>
+                        <ToggleButton android:id="@+id/plan_days" style="@style/ContextSection" android:textOff="Дни" android:textOn="Дни"/>
+                        <ToggleButton android:id="@+id/plan_notes" style="@style/ContextSection" android:textOff="Заметки" android:textOn="Заметки"/>
+                    </LinearLayout>
+                </HorizontalScrollView>
+                <TextView android:id="@+id/plan_matches" style="@style/ChatLabel" android:paddingBottom="8dp" android:accessibilityLiveRegion="polite"/>
+            </LinearLayout>
             <LinearLayout android:id="@+id/chat_options" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
             <ToggleButton android:id="@+id/chat_usage" style="@style/ChatOption" android:drawableEnd="@drawable/chat_up" android:textOn="Лимиты · Manage usage" android:textOff="Лимиты · Manage usage"/>
             <ToggleButton android:id="@+id/chat_forget_giga" style="@style/ChatOption" android:textOn="Удалить GigaAM" android:textOff="Удалить GigaAM"/>
@@ -43,7 +61,7 @@
             <ToggleButton android:id="@+id/chat_logout" style="@style/ChatOption" android:textColor="@color/planner_overdue" android:textOn="Выйти из ChatGPT" android:textOff="Выйти из ChatGPT"/>
         </LinearLayout>
     </ScrollView>
-    <TextView android:id="@+id/chat_status" style="@style/ChatLabel" android:gravity="center" android:paddingHorizontal="18dp" android:paddingVertical="6dp" android:accessibilityLiveRegion="polite"/>
+    <TextView android:id="@+id/chat_status" android:ellipsize="end" style="@style/ChatLabel" android:gravity="center" android:paddingHorizontal="18dp" android:paddingVertical="6dp" android:accessibilityLiveRegion="polite"/>
     <ToggleButton android:id="@+id/chat_save_txt" style="@style/ChatOption" android:visibility="gone" android:layout_marginHorizontal="16dp" android:gravity="center" android:textOn="Сохранить TXT" android:textOff="Сохранить TXT"/>
     <ToggleButton android:id="@+id/chat_full_json" style="@style/ChatOption" android:visibility="gone" android:layout_marginHorizontal="16dp" android:gravity="center" android:textOn="Сохранить полный JSON" android:textOff="Сохранить полный JSON"/>
     <ToggleButton android:id="@+id/chat_forget_order" style="@style/ChatOption" android:visibility="gone" android:textColor="@color/planner_overdue" android:layout_marginHorizontal="16dp" android:gravity="center" android:textOn="Удалить поручение" android:textOff="Удалить поручение"/>
@@ -58,26 +76,30 @@
             <ToggleButton android:id="@+id/voice_done" style="@style/ChatPrimary" android:layout_width="0dp" android:layout_weight="1.7" android:layout_marginStart="8dp" android:paddingHorizontal="4dp" android:textSize="15sp"/>
         </LinearLayout>
     </LinearLayout>
-    <LinearLayout android:id="@+id/chat_composer" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="12dp" android:layout_marginVertical="9dp" android:padding="5dp" android:background="@drawable/chat_composer">
+    <LinearLayout android:id="@+id/chat_composer" android:baselineAligned="false" android:gravity="center_vertical" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="12dp" android:layout_marginVertical="9dp" android:padding="5dp" android:background="@drawable/chat_composer">
+        <LinearLayout android:id="@+id/chat_file_section" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center_vertical" android:baselineAligned="false">
         <LinearLayout android:id="@+id/chat_file_bar" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/chat_pill" android:gravity="center_vertical">
-            <TextView android:id="@+id/chat_filename" style="@style/ChatLabel" android:layout_width="0dp" android:layout_weight="1" android:maxLines="2" android:ellipsize="middle" android:paddingHorizontal="12dp" android:textColor="#065B54"/>
+            <TextView android:id="@+id/chat_filename" style="@style/ChatLabel" android:layout_width="0dp" android:layout_weight="1" android:maxLines="2" android:ellipsize="end" android:paddingHorizontal="12dp" android:textColor="#065B54"/>
             <ToggleButton android:id="@+id/chat_contents" style="@style/ChatOption" android:layout_width="wrap_content" android:layout_marginBottom="0dp" android:paddingHorizontal="8dp" android:textOn="Состав" android:textOff="Состав"/>
             <ToggleButton android:id="@+id/chat_unfile" style="@style/ChatIcon" android:drawableStart="@drawable/chat_close" android:contentDescription="Убрать файл"/>
         </LinearLayout>
-        <LinearLayout android:id="@+id/chat_db_tools" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:visibility="gone">
-            <ToggleButton android:id="@+id/chat_import" style="@style/ChatOption" android:layout_width="0dp" android:layout_weight="1" android:textColor="#065B54" android:gravity="center" android:paddingHorizontal="4dp" android:textOn="Импорт" android:textOff="Импорт" android:layout_marginBottom="0dp" android:textSize="14sp"/>
-            <ToggleButton android:id="@+id/chat_overview" style="@style/ChatOption" android:layout_width="0dp" android:layout_weight="1" android:textColor="#065B54" android:gravity="center" android:paddingHorizontal="4dp" android:textOn="Обзор" android:textOff="Обзор" android:layout_marginBottom="0dp" android:textSize="14sp"/>
-            <ToggleButton android:id="@+id/chat_analyze" style="@style/ChatOption" android:layout_width="0dp" android:layout_weight="1.35" android:gravity="center" android:paddingHorizontal="4dp" android:textOn="Все строки" android:textOff="Все строки" android:layout_marginBottom="0dp" android:textSize="14sp"/>
-            <ToggleButton android:id="@+id/chat_export" style="@style/ChatOption" android:layout_width="0dp" android:layout_weight="1" android:gravity="center" android:paddingHorizontal="4dp" android:textOn="В файл" android:textOff="В файл" android:layout_marginBottom="0dp" android:textSize="14sp"/>
+        <LinearLayout android:id="@+id/chat_db_tools" android:baselineAligned="false" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:visibility="gone">
+            <ToggleButton android:id="@+id/chat_import" style="@style/ChatTab" android:layout_width="0dp" android:layout_weight="1" android:textColor="#065B54" android:gravity="center" android:paddingHorizontal="4dp" android:textOn="Импорт" android:textOff="Импорт" android:layout_marginBottom="0dp" android:textSize="14sp"/>
+            <ToggleButton android:id="@+id/chat_overview" style="@style/ChatTab" android:layout_width="0dp" android:layout_weight="1" android:textColor="#065B54" android:gravity="center" android:paddingHorizontal="4dp" android:textOn="Обзор" android:textOff="Обзор" android:layout_marginBottom="0dp" android:textSize="14sp"/>
+            <ToggleButton android:id="@+id/chat_analyze" style="@style/ChatTab" android:layout_width="0dp" android:layout_weight="1.35" android:gravity="center" android:paddingHorizontal="4dp" android:textOn="Все строки" android:textOff="Все строки" android:layout_marginBottom="0dp" android:textSize="14sp"/>
+            <ToggleButton android:id="@+id/chat_export" style="@style/ChatTab" android:layout_width="0dp" android:layout_weight="1" android:gravity="center" android:paddingHorizontal="4dp" android:textOn="В файл" android:textOff="В файл" android:layout_marginBottom="0dp" android:textSize="14sp"/>
         </LinearLayout>
-        <LinearLayout android:id="@+id/chat_attached" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/chat_pill">
-            <ToggleButton android:id="@+id/chat_preview" style="@style/ChatOption" android:layout_width="0dp" android:layout_weight="1" android:layout_marginBottom="0dp" android:background="@null" android:minHeight="48dp" android:maxLines="1" android:ellipsize="end" android:textColor="#065B54" android:drawableStart="@drawable/ico_notes"/>
-            <ToggleButton android:id="@+id/chat_remove" style="@style/ChatIcon" android:drawableStart="@drawable/chat_close" android:contentDescription="Убрать план и заметки"/>
         </LinearLayout>
-        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="bottom">
+        <EditText android:id="@+id/chat_draft" style="@style/DawnEdit" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="12dp" android:paddingVertical="6dp" android:maxLines="4" android:textSize="16sp" android:scrollbars="vertical" android:hint="Сообщение…" android:inputType="textMultiLine|textCapSentences" android:imeOptions="flagNoPersonalizedLearning|flagNoExtractUi" android:saveEnabled="false"/>
+        <LinearLayout android:id="@+id/chat_buttons" android:baselineAligned="false" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
             <ToggleButton android:id="@+id/chat_add" style="@style/ChatIcon" android:drawableStart="@drawable/ico_plus" android:contentDescription="Прикрепить файл"/>
             <ToggleButton android:id="@+id/chat_camera" style="@style/ChatIcon" android:drawableStart="@drawable/chat_camera" android:contentDescription="Сфотографировать"/>
-            <EditText android:id="@+id/chat_draft" style="@style/DawnEdit" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:paddingVertical="10dp" android:maxLines="4" android:textSize="16sp" android:scrollbars="vertical" android:hint="Сообщение…" android:inputType="textMultiLine|textCapSentences" android:imeOptions="flagNoPersonalizedLearning" android:saveEnabled="false"/>
+            <FrameLayout android:id="@+id/chat_slot" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content">
+                <LinearLayout android:id="@+id/chat_attached" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:background="@drawable/chat_pill" android:layout_marginHorizontal="3dp">
+                    <ToggleButton android:id="@+id/chat_preview" style="@style/CompactTab" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:background="@null" android:gravity="center" android:paddingHorizontal="3dp" android:textColor="#065B54" android:contentDescription="План и заметки" android:autoSizeMaxTextSize="14sp"/>
+                    <ToggleButton android:id="@+id/chat_remove" style="@style/ChatIcon" android:drawableStart="@drawable/chat_close" android:contentDescription="Убрать план и заметки"/>
+                </LinearLayout>
+            </FrameLayout>
             <ToggleButton android:id="@+id/chat_mic" style="@style/ChatIcon" android:drawableStart="@drawable/chat_mic" android:contentDescription="Голосовой ввод на русском"/>
             <ToggleButton android:id="@+id/chat_send" style="@style/ChatIcon" android:background="@drawable/chat_circle" android:drawableStart="@drawable/chat_send" android:contentDescription="Отправить"/>
         </LinearLayout>

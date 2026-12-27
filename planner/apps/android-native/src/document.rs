@@ -24,6 +24,7 @@ pub struct Document {
     ext: &'static str,
     data: Arc<[u8]>,
     pub source: Option<Arc<Table>>,
+    pub captured: bool,
 }
 fn label(name: &str, fallback: &str, size: usize) -> String {
     format!(
@@ -144,6 +145,7 @@ impl Document {
             ext: "json",
             data: Arc::from([]),
             source: None,
+            captured: false,
         })
     }
     pub fn is_export(&self) -> bool {
@@ -180,6 +182,7 @@ impl Document {
                 ext: "sqlite",
                 data: Arc::from([]),
                 source: None,
+                captured: false,
             });
         }
         let zip = ext == "zip"
@@ -206,6 +209,7 @@ impl Document {
                 ext: "zip",
                 data: Arc::from([]),
                 source: None,
+                captured: false,
             })
         } else {
             if size > LIMIT {
@@ -336,6 +340,7 @@ impl Document {
             ext,
             data: data.into(),
             source: None,
+            captured: false,
         })
     }
     pub fn table(t: Table) -> Self {
@@ -351,6 +356,7 @@ impl Document {
             ext: "json",
             data: Arc::from([]),
             source: Some(Arc::new(t)),
+            captured: false,
         }
     }
     pub fn tables(&self) -> impl Iterator<Item = &Table> {

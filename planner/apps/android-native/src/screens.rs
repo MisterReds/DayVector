@@ -602,7 +602,7 @@ impl Ui {
                     else if today.start_utc() == actual.end_utc() { "Завтра" }
                     else { "План дня" };
                 set_text(env, &title, heading)?;
-                set_text(env, &date, &time::day_label(today.start_utc())?)?;
+                set_text(env, &date, &time::heading_date(today.start_utc())?)?;
                 for (key, at) in [("day_prev",today.start_utc()-1), ("day_next",today.end_utc())] {
                     let day = time::day(at)?;
                     let to = if day == actual {Page::Today} else {Page::Day(day.start_utc())};
@@ -735,7 +735,7 @@ impl Ui {
                     }else{vec![]}
                 }else if let Page::Filtered(tag,ref name)=page {
                     visible(env,&search,false)?;
-                    button_text(env,&switch,"Сбросить фильтр")?;
+                    button_text(env,&switch,"Сбросить")?;
                     next.bind(env,a,&root,"archive_switch",Action::Navigate(Page::Inbox))?;
                     let key=name.to_lowercase();
                     tasks.iter().rev().filter(|task|labels.get(&task.id).is_some_and(|l|
@@ -751,9 +751,9 @@ impl Ui {
                     set_text(env, editor.as_obj(), query)?;
                     next.bind(env, a, &root, "search_go", Action::Search(editor))?;
                     let (caption, destination) = match page {
-                        Page::Search(_) => ("Сбросить поиск", Page::Inbox),
-                        Page::Archive => ("Открытые задачи", Page::Inbox),
-                        _ => ("Завершённые", Page::Archive),
+                        Page::Search(_) => ("Сбросить", Page::Inbox),
+                        Page::Archive => ("Открытые", Page::Inbox),
+                        _ => ("Готовые", Page::Archive),
                     };
                     button_text(env, &switch, caption)?;
                     next.bind(env, a, &root, "archive_switch", Action::Navigate(destination))?;

@@ -14,7 +14,12 @@ pub struct Draft {
 }
 impl Draft {
     pub fn targets(&self) -> impl Iterator<Item = &planner_domain::PlanTarget> {
-        self.items.iter().flat_map(|i| &i.targets)
+        // A day and an individually selected time block may overlap.
+        let mut seen = std::collections::HashSet::new();
+        self.items
+            .iter()
+            .flat_map(|i| &i.targets)
+            .filter(move |t| seen.insert((&t.task_id, &t.block_id)))
     }
     pub fn caption(&self) -> String {
         let items = match self.items.as_slice() {

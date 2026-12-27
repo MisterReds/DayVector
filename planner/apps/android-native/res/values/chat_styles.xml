@@ -29,6 +29,18 @@
         <item name="android:minHeight">52dp</item>
         <item name="android:textAllCaps">false</item>
     </style>
+    <style name="ChatTab" parent="@style/CompactTab">
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">@drawable/chat_tile</item>
+        <item name="android:autoSizeMaxTextSize">14sp</item>
+    </style>
+    <style name="ContextSection" parent="@style/DawnButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:paddingHorizontal">12dp</item>
+        <item name="android:layout_marginEnd">4dp</item>
+    </style>
     <style name="ChatLabel" parent="@style/PlannerBody">
         <item name="android:textSize">14sp</item>
         <item name="android:lineSpacingExtra">3dp</item>

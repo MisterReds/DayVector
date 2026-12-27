@@ -95,6 +95,12 @@ pub fn parse(text: &str) -> Result<Option<i64>> {
 }
 
 pub fn day_label(at: i64) -> Result<String> {
+    date_label(at, false)
+}
+pub fn heading_date(at: i64) -> Result<String> {
+    date_label(at, true)
+}
+fn date_label(at: i64, short: bool) -> Result<String> {
     let t = local(at)?;
     const MONTHS: [&str; 12] = [
         "января",
@@ -120,6 +126,17 @@ pub fn day_label(at: i64) -> Result<String> {
         "суббота",
     ];
     let month = MONTHS.get(t.tm_mon as usize).ok_or("Неверный месяц.")?;
+    if short {
+        let day = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
+            .get(t.tm_wday as usize)
+            .ok_or("Неверный день недели.")?;
+        let year = if t.tm_year == local(now())?.tm_year {
+            String::new()
+        } else {
+            format!(" {}", t.tm_year + 1900)
+        };
+        return Ok(format!("{day}, {} {month}{year}", t.tm_mday));
+    }
     let day = DAYS
         .get(t.tm_wday as usize)
         .ok_or("Неверный день недели.")?;

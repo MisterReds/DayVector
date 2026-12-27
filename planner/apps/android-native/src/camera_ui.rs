@@ -46,6 +46,9 @@ pub(super) struct Screen {
     sliders: Vec<GlobalRef>,
     image: GlobalRef,
     frame: GlobalRef,
+    body: GlobalRef,
+    tools: GlobalRef,
+    shape: Option<(bool, u8)>,
     surface: GlobalRef,
     framing: Framing,
     editing: bool,
@@ -133,6 +136,9 @@ impl Screen {
                 .collect::<Result<_>>()?,
             image: get("cam_image")?,
             frame: get("cam_frame")?,
+            body: get("cam_body")?,
+            tools: get("cam_tools")?,
+            shape: None,
             surface: get("cam_surface")?,
             framing: Framing::default(),
             editing: false,
@@ -345,14 +351,66 @@ impl Screen {
         }
         photo.preview(env, self.image.as_obj(), self.framing)
     }
+    // The active camera has more space than the crop controls. Rotate just
+    // the layout when the display changes, keeping an unsent photo in memory.
+    fn arrange(&mut self, env: &mut JNIEnv) -> Result<bool> {
+        let body = self.body.as_obj();
+        let w = env.call_method(body, "getWidth", "()I", &[])?.i()?;
+        let h = env.call_method(body, "getHeight", "()I", &[])?.i()?;
+        if w <= 0 || h <= 0 {
+            return Ok(false);
+        }
+        let horizontal = w > h;
+        let share = if horizontal {
+            43
+        } else if self.editing {
+            54
+        } else if matches!(self.stage, State::Review(_)) {
+            37
+        } else {
+            27
+        };
+        if self.shape == Some((horizontal, share)) {
+            return Ok(false);
+        }
+        int(env, body, "setOrientation", i32::from(!horizontal))?;
+        for (target, percent) in [(&self.frame, 100 - share), (&self.tools, share)] {
+            let (width, height) = if horizontal { (0, -1) } else { (-1, 0) };
+            let lp = env.new_object(
+                "android/widget/LinearLayout$LayoutParams",
+                "(IIF)V",
+                &[
+                    JValue::Int(width),
+                    JValue::Int(height),
+                    JValue::Float(percent as f32),
+                ],
+            )?;
+            env.call_method(
+                target.as_obj(),
+                "setLayoutParams",
+                "(Landroid/view/ViewGroup$LayoutParams;)V",
+                &[JValue::Object(&lp)],
+            )?;
+        }
+        self.shape = Some((horizontal, share));
+        Ok(true)
+    }
     fn tick(&mut self, env: &mut JNIEnv, a: &JObject) -> Result<Exit> {
         if clicked(env, &self.close)? {
             return Ok(Exit::Cancel);
         }
+        if self.arrange(env)? {
+            return Ok(Exit::Stay);
+        }
         let action = clicked(env, &self.action)?;
         let stale = |at: &Instant| at.elapsed() > Duration::from_secs(12);
-        if matches!(self.stage, State::Ready(_)) && rotation(env, a)? != self.rotation {
-            self.stage = State::Paused;
+        if matches!(
+            self.stage,
+            State::Ready(_) | State::Opening(..) | State::Size(..) | State::Surface(..)
+        ) && rotation(env, a)? != self.rotation
+        {
+            self.start(env, a)?;
+            return Ok(Exit::Stay);
         }
         match &self.stage {
             State::Paused => self.error(env, a, CLOSED)?,
