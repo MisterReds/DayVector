@@ -460,7 +460,7 @@ fn backup_retains_the_original_edit_guard_and_txt_replay_without_leaking_to_merg
     let mut target = db();
     let review = target.preview_vault(full, BACKUP_PASS, false).unwrap();
     target.apply_vault(&review, &[]).unwrap();
-    assert_eq!(target.recent_imports().unwrap(), [receipt.clone()]);
+    assert_eq!(target.recent_imports().unwrap(), std::slice::from_ref(&receipt));
     assert!(target.set_import_trash(&receipt).is_err());
     assert!(target.hidden_tasks().unwrap().is_empty());
     assert_eq!(batch.apply(&mut target).unwrap(), (0, 2));
@@ -492,7 +492,7 @@ fn backup_receipts_restore_atomically_even_if_a_member_write_fails() {
     sql.execute_batch("DROP TRIGGER fault;").unwrap();
     drop(sql);
     target.apply_vault(&review, &[]).unwrap();
-    assert_eq!(target.recent_imports().unwrap(), [receipt.clone()]);
+    assert_eq!(target.recent_imports().unwrap(), std::slice::from_ref(&receipt));
     target.set_import_trash(&receipt).unwrap();
     assert_eq!(target.hidden_tasks().unwrap().len(), 5);
     drop(target);

@@ -125,7 +125,8 @@ impl Memo {
     }
     fn lines(mask: u16) -> String {
         (0..16)
-            .filter_map(|i| (mask & (1 << i) != 0).then(|| (i + 1).to_string()))
+            .filter(|&i| mask & (1 << i) != 0)
+            .map(|i| (i + 1).to_string())
             .collect::<Vec<_>>()
             .join(", ")
     }

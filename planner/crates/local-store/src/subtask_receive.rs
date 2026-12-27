@@ -57,8 +57,8 @@ impl Store {
             if api.is_full() {
                 let parent = plan.task.parent_id.as_deref().ok_or("У подзадачи нет родителя.")?;
                 let fields = super::subtask_update::fields(tx, plan, &serde_json::Value::Null)?;
-                return Ok(dayvector_sync_client::subtasks::encode_full_create(
-                    op,&plan.task.id,parent,&plan.task.title,&plan.task.body_md,fields)?);
+                return dayvector_sync_client::subtasks::encode_full_create(
+                    op,&plan.task.id,parent,&plan.task.title,&plan.task.body_md,fields);
             }
             if plan.task.done || plan.deadline_utc.is_some() || plan.block.is_some() || !plan.checklist.is_empty() {
                 return Err(UnsupportedSubtask.into());

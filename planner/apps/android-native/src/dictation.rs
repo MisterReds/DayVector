@@ -77,8 +77,11 @@ impl Packet {
                 file.read_exact_at(&mut bytes, offset).map_err(|_| ERROR)?;
                 Ok(Zeroizing::new(
                     bytes
-                        .chunks_exact(2)
-                        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(i16::from_le_bytes)
                         .collect(),
                 ))
             }
@@ -528,8 +531,11 @@ mod tests {
                 for file in files.split(':') {
                     let bytes = fs::read(file).unwrap();
                     let audio: Vec<_> = bytes
-                        .chunks_exact(2)
-                        .map(|p| i16::from_le_bytes([p[0], p[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(i16::from_le_bytes)
                         .collect();
                     sink.push(&audio)?;
                     sink.push(&vec![0; RATE * 3])?;

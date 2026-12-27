@@ -13,7 +13,9 @@ pub struct Streams {
 pub fn streams(configs: &[i32]) -> Option<Streams> {
     let valid = |format, max_len, max_pixels| {
         configs
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter_map(move |r| {
                 let (w, h) = (r[1], r[2]);
                 (r[0] == format

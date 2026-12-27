@@ -327,8 +327,11 @@ mod tests {
         let dir = std::path::PathBuf::from(std::env::var("DV_VOICE").unwrap());
         let data = fs::read(std::env::var("DV_PCM").unwrap()).unwrap();
         let samples: Vec<_> = data
-            .chunks_exact(2)
-            .map(|x| i16::from_le_bytes([x[0], x[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(i16::from_le_bytes)
             .collect();
         let text = transcribe(&dir, &samples, || false).unwrap();
         println!("{text}");

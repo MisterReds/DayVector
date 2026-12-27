@@ -297,7 +297,7 @@ mod tests {
             .unwrap();
         let place = schedule(&s, "Обед", 160);
         let shift = schedule(&s, "Доклад", 220);
-        assert!(s.confirm_plan(Uuid::new_v4(), &[place.clone()], 0).is_err());
+        assert!(s.confirm_plan(Uuid::new_v4(), std::slice::from_ref(&place), 0).is_err());
         s.confirm_plan(Uuid::new_v4(), &[place, shift], 0).unwrap();
         drop(s);
         let mut s = Store::open(&path).unwrap();
@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(db.queued_sync_operations().unwrap(), 1);
         assert_eq!(db.unplanned_ids().unwrap().len(), 1);
         let action = schedule(&db, "Входящая", 300);
-        db.confirm_plan(Uuid::new_v4(), &[action.clone()], 0)
+        db.confirm_plan(Uuid::new_v4(), std::slice::from_ref(&action), 0)
             .unwrap();
         assert!(db.unplanned_ids().unwrap().is_empty());
         assert_eq!(db.queued_sync_operations().unwrap(), 2);

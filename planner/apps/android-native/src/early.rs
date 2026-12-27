@@ -298,8 +298,11 @@ mod tests {
         let path = std::path::PathBuf::from(std::env::var_os("DV_DIR").unwrap());
         let raw = std::fs::read(std::env::var_os("DV_PCM").unwrap()).unwrap();
         let mut pcm: Vec<_> = raw
-            .chunks_exact(2)
-            .map(|x| i16::from_le_bytes([x[0], x[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(i16::from_le_bytes)
             .collect();
         while pcm.last().is_some_and(|s| voice::quiet(*s)) {
             pcm.pop();

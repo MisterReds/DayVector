@@ -238,6 +238,6 @@ fn new_card_between_preview_and_confirm_is_never_changed() {
     let mut dest = local();
     let keep = dest.save_card(task(None)).unwrap();
     assert!(dest.import_portable(&preview).is_err());
-    assert_eq!(dest.tasks().unwrap(), [keep.task.clone()]);
+    assert_eq!(dest.tasks().unwrap(), std::slice::from_ref(&keep.task));
     assert_eq!(dest.task_plan(&keep.task.id).unwrap(), keep);
 }

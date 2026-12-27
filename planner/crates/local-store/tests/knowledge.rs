@@ -49,7 +49,7 @@ fn permissions_are_local_revocable_and_not_exported() {
     let before = db.queued_sync_operations().unwrap();
     let id = db.save_entry(None, &note(), true, false).unwrap();
     let first = db.entry(&id).unwrap();
-    assert_eq!(db.entries(Allowed, "").unwrap(), [first.clone()]);
+    assert_eq!(db.entries(Allowed, "").unwrap(), std::slice::from_ref(&first));
     db.save_entry(Some(&first), &note(), true, true).unwrap();
     assert!(db.entries(Allowed, "").unwrap().is_empty());
     assert!(db.save_entry(Some(&first), &note(), true, false).is_err());

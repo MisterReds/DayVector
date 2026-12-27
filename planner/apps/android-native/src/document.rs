@@ -78,11 +78,11 @@ fn text_utf8(raw: Vec<u8>, known: bool) -> Option<Vec<u8>> {
         if !raw.len().is_multiple_of(2) {
             return None;
         }
-        let words = raw[2..].chunks_exact(2).map(|b| {
+        let words = raw[2..].as_chunks::<2>().0.iter().map(|&b| {
             if raw[0] == 255 {
-                u16::from_le_bytes([b[0], b[1]])
+                u16::from_le_bytes(b)
             } else {
-                u16::from_be_bytes([b[0], b[1]])
+                u16::from_be_bytes(b)
             }
         });
         char::decode_utf16(words)
