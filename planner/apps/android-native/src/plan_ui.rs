@@ -43,41 +43,83 @@ fn label(change: &PlanChange) -> Result<String> {
     })
 }
 impl Proposal {
-    pub fn parse(raw: &str, draft: &Draft) -> R<Option<Self>> {
-        let changes = crate::proposal::decode(raw, draft, |v| time::parse(v).ok().flatten())?;
-        if changes.is_empty() {
-            return Ok(None);
-        }
+    pub fn restore(memo: &crate::plan_memory::Memo) -> R<Self> {
+        let changes = memo.changes().ok_or("Не удалось восстановить план.")?;
         let labels = changes
             .iter()
             .map(label)
             .collect::<Result<Vec<_>>>()
             .map_err(|_| "Проверь даты в плане.")?;
-        Ok(Some(Self {
-            id: Uuid::new_v4(),
+        Ok(Self {
+            id: memo.id(),
             changes,
             labels,
-        }))
+        })
     }
     pub fn apply(&self, env: &mut JNIEnv, boxes: &[GlobalRef], store: &mut Store) -> Result<usize> {
         if boxes.len() != self.changes.len() {
             return Err("Открой предварительный просмотр заново.".into());
         }
-        let mut selected = Vec::new();
-        for ((change, b), shown) in self.changes.iter().zip(boxes).zip(&self.labels) {
+        let mut mask = 0u16;
+        for (i, ((change, b), shown)) in
+            self.changes.iter().zip(boxes).zip(&self.labels).enumerate()
+        {
             if checked(env, b)? {
                 if label(change)? != *shown {
                     return Err("Часовой пояс изменился. Запроси новый план.".into());
                 }
-                selected.push(change.clone());
+                mask |= 1 << i;
             }
         }
-        if selected.is_empty() {
+        if mask == 0 {
             return Err("Отметь хотя бы один пункт.".into());
         }
-        store.confirm_plan(self.id, &selected, time::now())?;
-        Ok(selected.len())
+        store.confirm_selected(self.id, &self.changes, mask, time::now())?;
+        Ok(mask.count_ones() as usize)
     }
+}
+pub(super) fn undo_info(history: &[Turn], id: Uuid, mask: u16) -> String {
+    let mut msg = String::new();
+    let mut has_new = false;
+    let mut moved = false;
+    if let Some(steps) = history
+        .iter()
+        .filter_map(|t| t.plan.as_ref())
+        .find(|m| m.id() == id)
+        .and_then(|m| m.changes())
+    {
+        for (index, change) in steps.iter().enumerate() {
+            if mask & (1 << index) == 0 {
+                continue;
+            }
+            let what = match change {
+                PlanChange::Create { title, span } => {
+                    has_new = true;
+                    let when = span
+                        .and_then(|s| interval(s).ok())
+                        .unwrap_or_else(|| "без времени".into());
+                    format!("Создано · «{title}»\n{when}")
+                }
+                PlanChange::Schedule { target, span } => {
+                    moved = true;
+                    let scheduled = interval(*span).unwrap_or_default();
+                    let dest = original(target)
+                        .and_then(|s| interval(s).ok())
+                        .unwrap_or_else(|| "без времени".to_owned());
+                    format!("«{}»\nБыло · {dest}\nСтало · {scheduled}", target.title)
+                }
+            };
+            msg.push_str(&format!("{} · {what}\n\n", index + 1));
+        }
+    }
+    if has_new {
+        msg.push_str("При отмене созданные задачи попадут в локальную корзину. С домашнего сервера они не удалятся.\n\n");
+    }
+    if moved {
+        msg.push_str("При отмене вернём прежнее расписание. Если подключён сервер, перенос попадёт в очередь обмена.\n\n");
+    }
+    msg.push_str("Если задачи изменились или время занято, отмена остановится целиком.");
+    msg
 }
 pub(super) fn prompt(draft: &Draft, question: &str) -> Result<String> {
     let mut targets = Vec::new();

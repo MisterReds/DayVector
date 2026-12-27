@@ -6,6 +6,8 @@ pub mod task_import;
 pub mod reminders;
 pub mod sqlite_preview;
 mod assistant;
+mod plan_log;
+pub use plan_log::PlanDecision;
 pub use assistant::ChatTask;
 mod knowledge;
 pub use knowledge::{Entry,EntryText,EntryFilter};
@@ -56,7 +58,7 @@ impl Store {
         ];
         let Some(pending) = MIGRATIONS
             .get(version.min(5) as usize..)
-            .filter(|_| version <= 22)
+            .filter(|_| version <= 23)
         else {
             return Err(format!("Неподдерживаемая версия базы данных ({version}).").into());
         };
@@ -110,6 +112,7 @@ impl Store {
         if version < 20 { tx.execute_batch(include_str!("migration_020_reminders.sql"))?; }
         if version < 21 { tx.execute_batch(include_str!("migration_021_exchange.sql"))?; }
         if version < 22 { tx.execute_batch(include_str!("migration_022_task_import.sql"))?; }
+        if version < 23 { tx.execute_batch(include_str!("migration_023_plan_decisions.sql"))?; }
         tx.commit()?;
         reminders::observe(&db);
         Ok(Self(db))

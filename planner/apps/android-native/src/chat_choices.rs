@@ -30,6 +30,7 @@ pub(super) fn attachments(store: &Store, selected: Option<i64>) -> Result<Vec<It
         let blocks: Arc<[planner_domain::TimeBlock]> = task.blocks.into();
         let target = |block_id| PlanTarget {
             task_id: task.id.clone(),
+            deadline_utc: task.deadline,
             title: task.title.clone(),
             blocks: blocks.clone(),
             block_id,

@@ -128,6 +128,7 @@ pub struct CardDraft {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanTarget {
     pub task_id: String,
+    pub deadline_utc: Option<i64>,
     pub title: String,
     pub blocks: std::sync::Arc<[TimeBlock]>,
     /// None is valid only for a task without blocks.

@@ -29,14 +29,24 @@ impl Draft {
         };
         match &self.file {
             Some(f) if f.archive.as_ref().is_some_and(|b| b.is_video()) => {
-                let mut caption=f.label.clone();
-                if let Some(bundle)=&f.archive {
-                    let at=bundle.files.iter().zip(&bundle.selected).filter_map(|(frame,checked)|{
-                        checked.then_some(frame.label.trim_start_matches("Кадр около "))
-                    }).collect::<Vec<_>>();
-                    if !at.is_empty(){caption=format!("Кадры ≈ {}",at.join(", "));}
+                let mut caption = f.label.clone();
+                if let Some(bundle) = &f.archive {
+                    let at = bundle
+                        .files
+                        .iter()
+                        .zip(&bundle.selected)
+                        .filter_map(|(frame, checked)| {
+                            checked.then_some(frame.label.trim_start_matches("Кадр около "))
+                        })
+                        .collect::<Vec<_>>();
+                    if !at.is_empty() {
+                        caption = format!("Кадры ≈ {}", at.join(", "));
+                    }
                 }
-                if !items.is_empty(){caption.push_str(" · ");caption.push_str(&items);}
+                if !items.is_empty() {
+                    caption.push_str(" · ");
+                    caption.push_str(&items);
+                }
                 caption
             }
             Some(f) if items.is_empty() => f.label.clone(),
@@ -87,6 +97,8 @@ impl Draft {
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<crate::plan_memory::Memo>,
     pub question: String,
     pub caption: String,
     pub answer: String,
@@ -94,6 +106,7 @@ pub struct Turn {
 // Sealed serializes ciphertext as JSON bytes. Leave room for its envelope.
 const BUDGET: usize = 60 * 1024;
 const FORMAT: &str = "dayvector.conversation.v1";
+#[cfg(test)]
 pub fn snapshot(
     owner: &str,
     history: &[Turn],
@@ -101,18 +114,32 @@ pub fn snapshot(
     caption: &str,
     answer: &str,
 ) -> Option<Vec<u8>> {
+    snapshot_plan(owner, history, question, caption, answer, None)
+}
+pub fn snapshot_plan(
+    owner: &str,
+    history: &[Turn],
+    question: &str,
+    caption: &str,
+    answer: &str,
+    plan: Option<crate::plan_memory::Memo>,
+) -> Option<Vec<u8>> {
     if owner.is_empty() {
         return None;
     }
     let answer = crate::proposal::visible_text(answer).trim();
+    let plan_present = plan.is_some();
     let mut last = Turn {
+        plan,
         question: if question.len() > 48000 {
             "[Длинное сообщение было передано файлом]".into()
         } else {
             question.to_owned()
         },
         caption: caption.to_owned(),
-        answer: if answer.is_empty() {
+        answer: if answer.is_empty() && plan_present {
+            "Предложение по плану.".into()
+        } else if answer.is_empty() {
             "Было предложено изменение плана. Для проверки запроси его ещё раз.".into()
         } else {
             answer.into()
@@ -136,6 +163,11 @@ pub fn snapshot(
             .into_iter()
             .max_by_key(|s| s.len())?;
         if field.len() < 128 {
+            if last.plan.take().is_some() {
+                last.answer
+                    .push_str("\n[План слишком велик для сохранения. Запроси его заново.]");
+                continue;
+            }
             return None;
         }
         let mut cut = field.len() * 3 / 4;
@@ -163,7 +195,10 @@ pub fn context(history: &[Turn]) -> Vec<(String, String)> {
                 } else {
                     t.question.clone()
                 },
-                t.answer.clone(),
+                t.plan.as_ref().map_or_else(
+                    || t.answer.clone(),
+                    |p| format!("{}\n\n{}", t.answer, p.context()),
+                ),
             )
         })
         .collect()
@@ -222,6 +257,7 @@ mod tests {
         assert_eq!(STANDARD.decode(data).unwrap(), text.as_bytes());
         assert!(draft.message(&[]).unwrap().contains("TXT"));
         assert!(!context(&[Turn {
+            plan: None,
             question: text,
             answer: "ok".into(),
             caption: "".into()
@@ -260,6 +296,7 @@ mod tests {
     fn only_four_recent_pairs_without_attachments() {
         let turns: Vec<_> = (1..=7)
             .map(|i| Turn {
+                plan: None,
                 question: i.to_string(),
                 caption: "Private".into(),
                 answer: "Ok".into(),

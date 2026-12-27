@@ -1,4 +1,6 @@
 use planner_local_store::task_import::{Batch, Receipt};
+use planner_local_store::PlanDecision;
+use crate::plan_memory::Memo;
 #[path = "plan_ui.rs"]
 mod plan_ui;
 #[path = "voice_ui.rs"]
@@ -63,6 +65,7 @@ pub(super) enum Command {
     ExportTxt,
     Unfile,
     Reject,
+    Decision(Uuid),
     Login,
     Logout,
     Model,
@@ -87,6 +90,7 @@ enum Panel {
     #[default]
     Feed,
     Review,
+    Undo(Uuid,u16),
     Models,
     Settings,
     ConfirmAnalysis,
@@ -152,6 +156,7 @@ pub(super) struct Views {
     picked: Vec<Item>,
     options: Vec<Choice>,
     review: Vec<GlobalRef>,
+    decisions: Vec<(GlobalRef,Uuid)>,
     follow: Option<(i32, i32)>,
     dirty: bool,
     scroll: Option<GlobalRef>,
@@ -171,6 +176,7 @@ enum Outcome {
     Report(usize, String),
 }
 struct Job {
+    proposal:Arc<std::sync::OnceLock<R<Option<Memo>>>>,
     rx: Receiver<R<Outcome>>,
     deltas: Receiver<Update>,
     cancel: Arc<AtomicBool>,
@@ -344,6 +350,7 @@ fn restore(env: &mut JNIEnv, path: &Path, recover: bool, tx: &mpsc::Sender<R<Boo
         if let Ok(Some(record)) = Sealed::read_chat(env, &saved) {
             if let Some(answer) = reply::decode(profile.owner(), &record) {
                 turns.push(Turn {
+                    plan:None,
                     question: "Предыдущий запрос".into(),
                     caption: String::new(),
                     answer: answer.into(),
@@ -527,6 +534,10 @@ impl Assistant {
         let saved = checkpoint.clone();
         let model = self.catalog.current().map(|m| m.0.clone());
         let history = context(&self.history);
+        // Resolve once against the exact message. Do not retain the input file.
+        let targets=Draft{items:if cmd==Command::Send{self.draft.items.clone()}else{Vec::new()},..Default::default()};
+        let proposal=Arc::new(std::sync::OnceLock::new());
+        let resolved=proposal.clone();
         let archive = if matches!(cmd, Command::Send | Command::Analyze | Command::Resume(_)) {
             self.history.clone()
         } else {
@@ -766,10 +777,15 @@ impl Assistant {
                         profile.models(&http)?,
                     ))
                 })();
+                if let Ok(Outcome::Answer(answer))=&result{
+                    let choices=crate::proposal::decode(answer,&targets,|s|time::parse(s).ok().flatten()).map(|ops|Memo::capture(&ops));
+                    let _=resolved.set(choices);
+                }
                 if let Some(ticket) = ticket {
                     if let (Some(owner), Ok(Outcome::Answer(answer))) = (owner, &result) {
                         if let Ok(mut env) = vm.attach_current_thread() {
-                            let persisted=crate::conversation::snapshot(&owner,&archive,&original,&label,answer)
+                            let memo=resolved.get().and_then(|p|p.as_ref().ok()).cloned().flatten();
+                            let persisted=crate::conversation::snapshot_plan(&owner,&archive,&original,&label,answer,memo)
                                 .map(Zeroizing::new)
                                 .is_some_and(|bytes|Sealed::save_chat(&mut env,&path.with_file_name(HISTORY),&bytes).is_ok());
                             if !persisted {let _=env.exception_clear();}
@@ -789,6 +805,7 @@ impl Assistant {
             })
             .map_err(|_| "Не удалось запустить запрос.")?;
         self.job = Some(Rc::new(Job {
+            proposal,
             rx,
             deltas,
             cancel,
@@ -852,8 +869,19 @@ impl Assistant {
         }
         true
     }
+    fn refresh_decisions(&mut self,store:&Store){
+        for memo in self.history.iter_mut().filter_map(|t|t.plan.as_mut()) {
+            memo.decision=store.plan_decision(memo.id()).ok();
+        }
+        if self.pending.is_none(){
+            self.proposal=self.history.last().and_then(|t|t.plan.as_ref())
+                .filter(|memo|memo.decision==Some(PlanDecision::Pending))
+                .and_then(|memo|Proposal::restore(memo).ok());
+        }
+    }
     fn pending_turn(&self) -> Option<Turn> {
         self.pending.as_ref().map(|q| Turn {
+            plan:None,
             question: q.text.clone(),
             caption: q.caption(),
             answer: if self.partial.is_empty() {
@@ -898,6 +926,9 @@ impl Views {
         let ready = !s.catalog.entries.is_empty() && s.active;
         let empty = s.history.is_empty() && s.pending.is_none();
         let feed = self.panel == Panel::Feed;
+        for (button,_) in &self.decisions{
+            set_bool(env,button.as_obj(),"setEnabled",feed && !busy && s.reader.is_none())?;
+        }
         let height=if self.space.height==0{700}else{self.space.height};
         let composing=feed && s.active && !s.voice.open() && !login;
         let typing=composing && self.space.keyboard;
@@ -944,6 +975,7 @@ impl Views {
                 "Остановить"
             }
             Panel::Review => "Применить выбранное",
+            Panel::Undo(_,_)=>"Отменить выбранный план",
             Panel::Models if s.booting.is_none() => "Обновить список моделей",
             Panel::Feed if s.proposal.is_some() && !busy => review_title.as_str(),
             Panel::ConfirmClear => "Начать новый чат",
@@ -1166,6 +1198,7 @@ impl Views {
         let list = view(env, a, self.root.as_obj(), "chat_messages")?;
         env.call_method(&list, "removeAllViews", "()V", &[])?;
         self.answer = None;
+        self.decisions.clear();
         self.scroll = None;
         self.follow = None;
         let pending = s.pending_turn();
@@ -1178,6 +1211,20 @@ impl Views {
                 dawn::field(env, a, &row, "chat_question", &turn.question)?;
                 let answer = named_ref(env, a, &row, "chat_answer")?;
                 set_text(env, answer.as_obj(), &turn.answer)?;
+                if let Some(memo)=&turn.plan{
+                    let current=s.proposal.as_ref().is_some_and(|p|p.id==memo.id());
+                    if matches!(memo.decision,Some(PlanDecision::Accepted(_)|PlanDecision::Pending)) && !current {
+                        let button=named_ref(env,a,&row,"chat_decision")?;
+                        let text=if matches!(memo.decision,Some(PlanDecision::Accepted(_))){format!("{} · Посмотреть",memo.status())}else{memo.status()};
+                        button_text(env,button.as_obj(),&text)?;
+                        visible(env,button.as_obj(),true)?;
+                        self.decisions.push((button,memo.id()));
+                    }else if !current{
+                        let status=view(env,a,&row,"chat_decision_state")?;
+                        set_text(env,&status,&memo.status())?;
+                        visible(env,&status,true)?;
+                    }
+                }
                 add(env, &list, &row)?;
                 self.scroll = Some(env.new_global_ref(row)?);
                 self.answer = Some(answer);
@@ -1269,6 +1316,7 @@ impl Ui {
     ) -> Result<()> {
         use Command::*;
         self.chat.has_context = has_context(store, self.chat.day).unwrap_or(true);
+        self.chat.refresh_decisions(store);
         if let Some(last)=self.chat.transferred.take() {
             self.chat.transferred=store.import_receipt(last.id)?.filter(|v| v.created==last.created);
             if self.chat.transferred.as_ref()!=Some(&last){self.chat.status.clear();}
@@ -1337,6 +1385,7 @@ impl Ui {
             picked: vec![],
             options: Vec::new(),
             review: Vec::new(),
+            decisions: Vec::new(),
             follow: None,
             dirty: false,
             scroll: None,
@@ -1353,6 +1402,10 @@ impl Ui {
             return Ok(());
         };
         let s = &mut self.chat;
+        if panel==Panel::Feed && matches!(v.panel,Panel::Review|Panel::Undo(..)) {
+            s.refresh_decisions(store);
+            v.messages(env,a,s)?;
+        }
         if panel != Panel::ConfirmImport {
             s.batch = None;
         }
@@ -1399,7 +1452,7 @@ impl Ui {
         );
         let privacy=concat!("OpenAI получит вопрос, выбранные вложения и до четырёх последних пар реплик. ",
             "Таблицы SQLite доступны до снятия вложения. Остальные вложения разовые. Содержание может остаться в ответах.\n\n",
-            "До 20 пар реплик хранятся на устройстве в зашифрованном виде. Длинные диалоги сокращаются. «Новый чат» удаляет историю. После перезапуска файлы подключаются отдельно. Только кнопка «Применить выбранное» меняет задачи.");
+            "До 20 пар реплик хранятся на устройстве в зашифрованном виде. Длинные диалоги сокращаются. «Новый чат» удаляет историю. После перезапуска файлы подключаются отдельно. Изменения плана требуют выбора и подтверждения. В чат передаётся статус решения. Для отмены открой итог под ответом.");
         let mut info;
         let body = match panel {
             Panel::ConfirmImport=>("Перенести задачи?",s.batch.as_ref().map_or("",|b|b.preview.as_str())),
@@ -1447,6 +1500,10 @@ impl Ui {
                 info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nМинимум обращений к модели — {}. Это расходует лимит подписки. Чат можно свернуть. Для продолжения сохраним вопрос и части на телефоне в зашифрованном виде. После разбора останутся вопрос и итог до удаления поручения или выхода из аккаунта. Для каждой строки в файле выбери «В файл».",size.rows,size.parts,size.bytes.div_ceil(1024),size.requests());
                 if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
                 ("Разобрать все строки?",info.as_str())
+            }
+            Panel::Undo(id,mask)=>{
+                info=plan_ui::undo_info(&s.history,id,mask);
+                ("Сохранённые изменения",info.as_str())
             }
             Panel::Review=>{
                 if let Some(plan)=&s.proposal{
@@ -1699,9 +1756,34 @@ impl Ui {
                 s.transferred=None;
                 s.import_request=None;
             }
+            Decision(id)=>{
+                let Some(memo)=s.history.iter().filter_map(|t|t.plan.as_ref()).find(|m|m.id()==id) else{return Ok(())};
+                match store.plan_decision(id){
+                    Ok(PlanDecision::Pending)=>{
+                        if let Ok(plan)=Proposal::restore(memo) {
+                            s.proposal=Some(plan);
+                            return self.panel(env,a,store,Panel::Review);
+                        }
+                    }
+                    Ok(PlanDecision::Accepted(mask))=>{
+                        return self.panel(env,a,store,Panel::Undo(id,mask))
+                    }
+                    _=>{}
+                }
+                s.status="План уже закрыт или недоступен.".into();
+                s.refresh_decisions(store);
+                v.messages(env,a,s)?;
+                return v.render(env,a,s);
+            }
             Reject => {
+                if v.panel!=Panel::Review{return Ok(())}
+                let Some(p)=&s.proposal else{return Ok(())};
+                if store.reject_plan(p.id).is_err(){
+                    s.status="Не удалось сохранить решение. Проверь план.".into();
+                    return v.render(env,a,s)
+                }
                 s.proposal = None;
-                s.status = "План отклонён. Ничего не изменено.".into();
+                s.status.clear();
                 return self.panel(env, a, store, Panel::Feed);
             }
             Usage => {
@@ -1801,12 +1883,26 @@ impl Ui {
                             v.messages(env, a, s)?;
                         }
                     }
+                    Panel::Undo(id,mask)=>{
+                        match store.undo_plan(id,mask){
+                            Ok(())=>{
+                                if !s.history.last().and_then(|t|t.plan.as_ref()).is_some_and(|m|m.id()==id){
+                                    s.status="План отменён.".into();
+                                }
+                            }
+                            Err(e)=>{
+                                let msg=e.to_string();
+                                s.status=if msg.starts_with(|c:char|matches!(c,'А'..='я'|'Ё'|'ё')){msg}else{"Не удалось отменить изменения. План сохранён.".into()};
+                                return v.render(env,a,s);
+                            }
+                        }
+                    }
                     Panel::Review => {
                         if let Some(p) = &s.proposal {
                             match p.apply(env, &v.review, store) {
-                                Ok(count) => {
+                                Ok(_) => {
                                     s.proposal = None;
-                                    s.status = format!("Сохранено изменений: {count}.");
+                                    s.status.clear();
                                 }
                                 Err(e) => {
                                     s.status = e
@@ -1956,7 +2052,7 @@ impl Ui {
         }
         v.render(env, a, s)
     }
-    pub(super) fn poll_chat(&mut self, env: &mut JNIEnv, a: &JObject, store: &Store) -> Result<()> {
+    pub(super) fn poll_chat(&mut self, env: &mut JNIEnv, a: &JObject, store: &mut Store) -> Result<()> {
         if background::requested()
             && self.chat.pending.is_some()
             && self.chat_views.is_none()
@@ -1972,6 +2068,7 @@ impl Ui {
         }
         if self.chat.poll_boot(env, &self.private_dir) {
             if self.chat.restored && !self.chat.history.is_empty() {
+                self.chat.refresh_decisions(store);
                 if let Some(v) = self.chat_views.as_mut() {
                     v.messages(env, a, &self.chat)?;
                     self.chat.restored = false;
@@ -1988,6 +2085,14 @@ impl Ui {
                 self.panel(env, a, store, Panel::Models)?;
             } else if let Some(v) = self.chat_views.as_ref() {
                 v.render(env, a, &self.chat)?;
+            }
+        }
+        if let Some(v)=self.chat_views.as_ref().filter(|v|v.panel==Panel::Feed){
+            for (button,id) in &v.decisions{
+                if checked(env,button)?{
+                    set_bool(env,button.as_obj(),"setChecked",false)?;
+                    return self.chat_command(env,a,store,Command::Decision(*id));
+                }
             }
         }
         let views = &mut self.chat_views;
@@ -2098,6 +2203,7 @@ impl Ui {
             Err(_) => Err("Запрос прерван."),
             Ok(r) => r,
         };
+        let proposal=job.proposal.get().cloned().unwrap_or(Ok(None));
         let cmd = job.command;
         let paused = job.cancel.load(Ordering::Acquire);
         let saved = job.checkpoint.load(Ordering::Acquire);
@@ -2176,13 +2282,11 @@ impl Ui {
                     if s.draft.file.is_none() {
                         s.draft.file = q.file.as_deref().and_then(|f| f.follow_up());
                     }
-                    s.proposal = match Proposal::parse(&answer, &q) {
-                        Ok(p) => p,
-                        Err(msg) => {
-                            s.status = msg.into();
-                            None
-                        }
+                    let plan=match proposal{
+                        Ok(p)=>p,
+                        Err(msg)=>{s.status=msg.into();None}
                     };
+                    s.proposal=plan.as_ref().and_then(|m|Proposal::restore(m).ok());
                     let shown = crate::proposal::visible_text(&answer).trim();
                     let answer = if !shown.is_empty() {
                         shown.to_string()
@@ -2192,6 +2296,7 @@ impl Ui {
                         "Попроси уточнить предложение.".into()
                     };
                     s.history.push(Turn {
+                        plan,
                         caption: q.caption(),
                         question: q.text,
                         answer,

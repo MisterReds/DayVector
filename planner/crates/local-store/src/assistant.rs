@@ -91,23 +91,36 @@ impl Store {
         changes: &[PlanChange],
         now: i64,
     ) -> StoreResult<()> {
-        if changes.is_empty() || changes.len() > 16 {
+        let bits = ((1u32 << changes.len().min(16)) - 1) as u16;
+        self.confirm_selected(receipt, changes, bits, now)
+    }
+
+    /// The bit mask identifies the original proposal rows, in review order.
+    pub fn confirm_selected(
+        &mut self,
+        receipt: Uuid,
+        choices: &[PlanChange],
+        mask: u16,
+        now: i64,
+    ) -> StoreResult<()> {
+        if choices.is_empty()
+            || choices.len() > 16
+            || mask == 0
+            || ((mask as usize) >> choices.len()) != 0
+        {
             return Err("Выбери от 1 до 16 изменений.".into());
         }
+        let accepted: Vec<_> = choices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| (mask & (1 << i) != 0).then_some(c.clone()))
+            .collect();
+        let changes = accepted.as_slice();
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Keep v19 readable by older releases. No task text is stored in receipts.
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS assistant_receipts(id TEXT PRIMARY KEY) STRICT;",
-        )?;
-        if tx.execute(
-            "INSERT OR IGNORE INTO assistant_receipts(id) VALUES(?)",
-            [receipt.to_string()],
-        )? != 1
-        {
-            return Err("План уже применён.".into());
-        }
+        plan_log::reserve(&tx, receipt)?;
+        let mut undo = Vec::new();
         let mut moving = HashSet::new();
         let mut assigned = HashSet::new();
         let mut titles = HashSet::new();
@@ -150,6 +163,8 @@ impl Store {
                     let old = read_plan(&tx, id)?;
                     if old.task.done
                         || old.task.title != target.title
+                        || old.deadline_utc != target.deadline_utc
+                        || plan_log::has_draft(&tx, id)?
                         || planning::blocks(&tx, id)?.as_slice() != target.blocks.as_ref()
                         || tx.query_row(
                             "SELECT EXISTS(SELECT 1 FROM hidden_tasks WHERE id=?)",
@@ -184,7 +199,7 @@ impl Store {
         for change in changes {
             match change {
                 PlanChange::Create { title, span } => {
-                    Self::write_card(
+                    let created = Self::write_card(
                         &tx,
                         CardDraft {
                             id: None,
@@ -200,12 +215,15 @@ impl Store {
                         None,
                         None,
                     )?;
+                    undo.push(plan_log::Step::created(created.task.id));
                 }
                 PlanChange::Schedule { target, span } => {
                     let id = &target.task_id;
                     let old = read_plan(&tx, id)?;
                     let original = planning::blocks(&tx, id)?;
                     if let Some(key) = &target.block_id {
+                        let previous = original.iter().find(|b| &b.id == key).ok_or(STALE)?.span;
+                        undo.push(plan_log::Step::block(id, key, Some(previous)));
                         if tx.execute(
                             "UPDATE time_blocks SET start_utc=?,end_utc=? WHERE id=? AND task_id=?",
                             params![span.start_utc(), span.end_utc(), key, id],
@@ -214,14 +232,11 @@ impl Store {
                             return Err(STALE.into());
                         }
                     } else {
+                        let key = Uuid::new_v4().to_string();
+                        undo.push(plan_log::Step::block(id, &key, None));
                         tx.execute(
                             "INSERT INTO time_blocks(id,task_id,start_utc,end_utc) VALUES(?,?,?,?)",
-                            params![
-                                Uuid::new_v4().to_string(),
-                                id,
-                                span.start_utc(),
-                                span.end_utc()
-                            ],
+                            params![key, id, span.start_utc(), span.end_utc()],
                         )?;
                     }
                     if sync::is_enabled(&tx)? {
@@ -235,6 +250,7 @@ impl Store {
                 }
             }
         }
+        plan_log::record(&tx, receipt, mask, undo)?;
         tx.commit()?;
         Ok(())
     }
@@ -264,6 +280,7 @@ mod tests {
         PlanChange::Schedule {
             target: PlanTarget {
                 task_id: task.id,
+                deadline_utc: None,
                 title: task.title,
                 block_id: blocks.last().map(|b| b.id.clone()),
                 blocks: blocks.into(),
@@ -364,5 +381,124 @@ mod tests {
         let after = s.blocks_between(TimeSpan::new(1, 500).unwrap()).unwrap();
         assert_eq!(before[0].id, after[1].id);
         assert_eq!(before[1].id, after[0].id);
+    }
+
+    #[test]
+    fn choices_across_restart_and_reversible_partial_plan() {
+        let path = std::env::temp_dir().join(format!("dayvector-{}.sqlite", Uuid::new_v4()));
+        let id = Uuid::new_v4();
+        let changes;
+        {
+            let mut db = Store::open(&path).unwrap();
+            db.confirm_plan(Uuid::new_v4(), &[create("До", Some(100))], 0)
+                .unwrap();
+            changes = [
+                schedule(&db, "До", 200),
+                create("Нет", None),
+                create("Да", Some(100)),
+            ];
+            assert!(db.confirm_selected(id, &changes, 0, 0).is_err());
+            assert!(db.confirm_selected(id, &changes, 8, 0).is_err());
+            assert_eq!(db.plan_decision(id).unwrap(), PlanDecision::Pending);
+            db.confirm_selected(id, &changes, 5, 0).unwrap();
+        }
+        {
+            let mut db = Store::open(&path).unwrap();
+            assert_eq!(db.plan_decision(id).unwrap(), PlanDecision::Accepted(5));
+            assert_eq!(db.tasks().unwrap().len(), 2);
+            assert!(db.tasks().unwrap().iter().all(|t| t.title != "Нет"));
+            assert!(db.undo_plan(id, 1).is_err());
+            assert!(db.reject_plan(id).is_err());
+            db.undo_plan(id, 5).unwrap();
+            assert_eq!(db.plan_decision(id).unwrap(), PlanDecision::Reverted(5));
+            let made = db
+                .tasks()
+                .unwrap()
+                .into_iter()
+                .find(|t| t.title == "Да")
+                .unwrap();
+            assert!(db.hidden_tasks().unwrap().contains(&made.id));
+            assert_eq!(db.chat_tasks().unwrap()[0].blocks[0].span, slot(100));
+            assert!(db.undo_plan(id, 5).is_err());
+            assert!(db.confirm_selected(id, &changes, 5, 0).is_err());
+            let rejected = Uuid::new_v4();
+            db.reject_plan(rejected).unwrap();
+            assert_eq!(db.plan_decision(rejected).unwrap(), PlanDecision::Rejected);
+            assert!(db
+                .confirm_plan(rejected, &[create("Запрещено", None)], 0)
+                .is_err());
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn conflicts_drafts_and_new_edits_protect_the_whole_group() {
+        for kind in 0..7 {
+            let mut db = Store::open(Path::new(":memory:")).unwrap();
+            db.confirm_plan(Uuid::new_v4(), &[create("Утро", Some(100))], 0)
+                .unwrap();
+            let id = Uuid::new_v4();
+            db.confirm_plan(id, &[create("Дело", None), schedule(&db, "Утро", 300)], 0)
+                .unwrap();
+            let new = db
+                .tasks()
+                .unwrap()
+                .into_iter()
+                .find(|t| t.title == "Дело")
+                .unwrap()
+                .id;
+            match kind{
+                0=>db.confirm_plan(Uuid::new_v4(),&[create("Помеха",Some(100))],0).unwrap(),
+                1=>db.put_draft(&format!("edit:{new}"),"{}").unwrap(),
+                2=>{db.0.execute("UPDATE tasks SET body_md='Новое' WHERE id=?",[&new]).unwrap();},
+                3=>{db.0.execute("INSERT INTO task_reminders(task_id,minutes) VALUES(?,5)",[&new]).unwrap();},
+                4=>{db.0.execute("INSERT INTO tasks(id,title,parent_id) VALUES('child','Подзадача',?)",[&new]).unwrap();},
+                5=>{db.0.execute("UPDATE tasks SET done=1 WHERE id=?",[&new]).unwrap();},
+                _=>db.0.execute_batch("CREATE TRIGGER stop_undo BEFORE UPDATE ON time_blocks BEGIN SELECT RAISE(ABORT,'undo'); END;").unwrap(),
+            }
+            assert!(db.undo_plan(id, 3).is_err());
+            assert_eq!(db.plan_decision(id).unwrap(), PlanDecision::Accepted(3));
+            assert_eq!(db.blocks_between(slot(300)).unwrap().len(), 1);
+            assert!(db.hidden_tasks().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn undo_swap_and_unschedule_preserve_ids_and_queue_compensation() {
+        let mut db = Store::open(Path::new(":memory:")).unwrap();
+        db.enable_sync().unwrap();
+        db.confirm_plan(
+            Uuid::new_v4(),
+            &[
+                create("A", Some(100)),
+                create("B", Some(300)),
+                create("C", None),
+            ],
+            0,
+        )
+        .unwrap();
+        let day = TimeSpan::new(1, 900).unwrap();
+        let original = db.blocks_between(day).unwrap();
+        let id = Uuid::new_v4();
+        let items = [
+            schedule(&db, "A", 300),
+            schedule(&db, "B", 100),
+            schedule(&db, "C", 500),
+        ];
+        db.confirm_plan(id, &items, 0).unwrap();
+        let ops = db.queued_sync_operations().unwrap();
+        db.undo_plan(id, 7).unwrap();
+        assert_eq!(original, db.blocks_between(day).unwrap());
+        assert_eq!(db.queued_sync_operations().unwrap(), ops + 3);
+    }
+    #[test]
+    fn changed_deadline_rejects_an_old_move() {
+        let mut db = Store::open(Path::new(":memory:")).unwrap();
+        db.confirm_plan(Uuid::new_v4(), &[create("A", None)], 0)
+            .unwrap();
+        let move_it = schedule(&db, "A", 300);
+        db.0.execute("UPDATE tasks SET deadline_utc=90", [])
+            .unwrap();
+        assert!(db.confirm_plan(Uuid::new_v4(), &[move_it], 0).is_err());
     }
 }

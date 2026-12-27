@@ -22,6 +22,8 @@ mod context_picker;
 #[cfg(any(target_os = "android", test))]
 mod proposal;
 #[cfg(any(target_os = "android", test))]
+mod plan_memory;
+#[cfg(any(target_os = "android", test))]
 mod document;
 #[cfg(any(target_os = "android", test))]
 mod clip;

@@ -5,4 +5,11 @@
     </LinearLayout>
     <TextView style="@style/ChatLabel" android:text="ChatGPT" android:textStyle="bold" android:textColor="#08635B" android:layout_marginTop="18dp" android:drawableStart="@drawable/ico_day" android:drawablePadding="8dp" android:gravity="center_vertical"/>
     <TextView android:id="@+id/chat_answer" style="@style/PlannerBody" android:paddingVertical="8dp" android:textColor="@color/planner_text" android:textIsSelectable="true" android:lineSpacingExtra="4dp"/>
+    <ToggleButton android:id="@+id/chat_decision" style="@style/PlannerSecondaryButton"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="4dp" android:minHeight="52dp" android:visibility="gone"
+        android:textOn="" android:textOff="" android:textAllCaps="false" />
+    <TextView android:id="@+id/chat_decision_state" style="@style/PlannerBody"
+        android:visibility="gone" android:paddingVertical="6dp" android:textStyle="bold"
+        android:textColor="#08635B" android:accessibilityLiveRegion="polite" />
 </LinearLayout>
