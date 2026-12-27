@@ -130,3 +130,52 @@ mod tests {
         assert_eq!(last.y_dp + last.height_dp, HOUR_DP * 23);
     }
 }
+
+/// A suggestion only. Use absolute instants for duration, and snap in the
+/// caller's local window so unusual time zones keep their local quarter hour.
+pub fn next_gap(
+    from: i64,
+    to: i64,
+    now: i64,
+    occupied: impl IntoIterator<Item = (i64, i64)>,
+) -> Option<i64> {
+    const QUARTER: i64 = 900;
+    let round = |t: i64| from + ((t.max(from) - from + QUARTER - 1) / QUARTER) * QUARTER;
+    if to <= from || now >= to {
+        return None;
+    }
+    let mut start = round(now);
+    let mut all = occupied
+        .into_iter()
+        .filter(|&(s, e)| e > from && s < to && e > s)
+        .collect::<Vec<_>>();
+    all.sort_unstable();
+    for (s, e) in all {
+        if start + 1800 <= s {
+            break;
+        }
+        if e > start {
+            start = round(e);
+        }
+    }
+    (start + 1800 <= to).then_some(start)
+}
+#[cfg(test)]
+mod availability {
+    use super::next_gap;
+    #[test]
+    fn find_overlaps_and_quarter_hour() {
+        assert_eq!(
+            next_gap(100, 20000, 200, [(4600, 5000), (2500, 4610), (10, 900)]),
+            Some(5500)
+        );
+        assert_eq!(next_gap(100, 20000, 40, [(1900, 2000)]), Some(100));
+        assert_eq!(
+            next_gap(0, 10800, 0, [(600, 3700), (3600, 9000)]),
+            Some(9000)
+        );
+        assert_eq!(next_gap(0, 10800, 1, [(0, 9010)]), None);
+        assert_eq!(next_gap(0, 10800, 10900, []), None);
+        assert_eq!(next_gap(0, 10800, -1, [(-50, 15000)]), None);
+    }
+}

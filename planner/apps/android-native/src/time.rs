@@ -42,6 +42,18 @@ pub fn format(utc: i64) -> Result<String> {
     ))
 }
 
+pub fn short_date(utc: i64) -> Result<String> {
+    let l = local(utc)?;
+    Ok(format!(
+        "{:02}.{:02}.{} в {:02}:{:02}",
+        l.tm_mday,
+        l.tm_mon + 1,
+        l.tm_year + 1900,
+        l.tm_hour,
+        l.tm_min
+    ))
+}
+
 pub fn clock(utc: i64) -> Result<String> {
     let l = local(utc)?;
     Ok(format!("{:02}:{:02}", l.tm_hour, l.tm_min))

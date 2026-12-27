@@ -103,12 +103,6 @@
                         android:textStyle="bold"
                         android:textColor="@color/planner_text"
                         android:layout_weight="1" />
-                    <TextView
-                        android:id="@+id/day_count" style="@style/PlannerBody"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text=""
-                        android:textSize="13sp" />
                     <ToggleButton
                         android:id="@+id/day_view" style="@style/DawnButton"
                         android:layout_width="wrap_content"
@@ -119,6 +113,7 @@
                         android:layout_marginStart="6dp"
                         android:textColor="#185E7A" />
                 </LinearLayout>
+                <TextView android:id="@+id/day_count" style="@style/PlannerBody" android:textSize="14sp" android:layout_marginBottom="6dp" android:visibility="gone"/>
                 <ProgressBar
                     android:id="@+id/day_progress" style="?android:attr/progressBarStyleHorizontal"
                     android:layout_width="match_parent"
@@ -126,11 +121,13 @@
                     android:progressTint="#047467"
                     android:progressBackgroundTint="#DFE5E4"
                     android:max="100" />
+                <ToggleButton android:id="@+id/day_gap" style="@style/SettingsRow"
+                    android:background="@drawable/mist" android:textColor="#075853" android:visibility="gone"/>
                 <TextView
                     android:id="@+id/today_empty" style="@style/PlannerBody"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="На этот день пока нет планов. Нажми «+», чтобы добавить задачу."
+                    android:text="На этот день пока нет блоков времени."
                     android:textSize="15sp"
                     android:paddingVertical="24dp"
                     android:lineSpacingExtra="4dp" />
@@ -147,6 +144,12 @@
                     android:paddingVertical="10dp">
 
 </LinearLayout>
+                <ToggleButton android:id="@+id/day_due" style="@style/DawnButton"
+                    android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone"
+                    android:gravity="start|center_vertical" android:textSize="16sp" android:drawableEnd="@drawable/ico_right"
+                    android:drawableStart="@drawable/ico_flag" android:drawablePadding="10dp" android:textColor="#184E65"/>
+                <LinearLayout android:id="@+id/due_tasks" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:orientation="vertical"/>
                 <ToggleButton
                     android:id="@+id/nav_overdue" style="@style/DawnButton"
                     android:layout_width="match_parent"

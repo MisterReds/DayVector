@@ -1,3 +1,5 @@
+#[path="import_ui.rs"]
+mod import_ui;
 #[path="vault_ui.rs"]
 mod vault_ui;
 #[path = "chat_ui.rs"]
@@ -85,6 +87,8 @@ pub enum Page {
     Archive,
     Search(String),
     Overdue,
+    Deadlines(i64),
+    Children(String),
     Settings,
     Trash,
     Drafts,
@@ -92,6 +96,7 @@ pub enum Page {
     Mods,
     Transfer,
     Vault,
+    Import,
     Sync,
     Conflicts,
     Card(Option<String>),
@@ -102,6 +107,8 @@ enum Action {
     Chat(chat_ui::Command),
     Knowledge(knowledge_ui::Command),
     Quick,
+    Gap(i64),
+    Return,
     Expand(GlobalRef),
     Reveal(GlobalRef,GlobalRef),
     ArchiveNew(String),
@@ -131,6 +138,7 @@ enum Action {
     PreviewModRollback(String, String, String),
     RollbackMod(String, String),
     Vault(vault_ui::Cmd),
+    Import(import_ui::Cmd),
     Transfer(portable_ui::TransferAction),
     SaveSync,
     StartSync,
@@ -208,6 +216,7 @@ pub struct Ui {
     mod_choices: Vec<(Permission, GlobalRef)>,
     mod_message: Option<GlobalRef>,
     vault: vault_ui::Screen,
+    import: import_ui::Screen,
     transfer: portable_ui::Transfer,
     private_dir: PathBuf,
     sync_controls: Option<sync_ui::Controls>,
@@ -420,6 +429,7 @@ impl Ui {
             mod_rollback: (page == Page::Mods).then(|| self.mod_rollback.clone()).flatten(),
             mod_banner: self.mod_banner.clone(),
             private_dir: self.private_dir.clone(),
+            import: if page==Page::Import {self.import.clone()}else{Default::default()},
             vault: if page==Page::Vault {self.vault.clone()} else {Default::default()},
             transfer: self.transfer.clone(),
             sync_status: self.sync_status.clone(),
@@ -436,12 +446,13 @@ impl Ui {
             Page::Note(_) => "note",
             Page::Categories => "collection",
             Page::Filtered(_,_) => "inbox",
-            Page::Inbox | Page::Archive | Page::Search(_) | Page::Overdue => "inbox",
+            Page::Inbox | Page::Archive | Page::Search(_) | Page::Overdue | Page::Deadlines(_)|Page::Children(_) => "inbox",
             Page::Card(_) | Page::NewSubtask(_) | Page::Copy(_) => "task",
             Page::Drafts | Page::Trash => "collection",
             Page::Settings => "settings",
             Page::Mods => "mods",
             Page::Vault => "vault",
+            Page::Import => "import_tasks",
             Page::Transfer => "transfer",
             Page::Sync => "sync",
             Page::Conflicts => "conflicts",
@@ -449,7 +460,7 @@ impl Ui {
         let root = inflate(env, a, layout)?;
         let quick=matches!(page,Page::Card(None)) && !matches!(self.page,Page::Drafts)
             && store.draft("new")?.is_none();
-        if page==Page::Vault {
+        if page==Page::Import {next.build_import(env,a,&root,store)?;} else if page==Page::Vault {
             next.build_vault(env,a,&root)?;
         } else if page==Page::Chat {
             next.chat.day = match self.page { Page::Day(at) => Some(at), _ => None };
@@ -489,7 +500,7 @@ impl Ui {
                 }
             }
         } else {
-            let main=matches!(page,Page::Today|Page::Day(_)|Page::Inbox|Page::Search(_)|Page::Archive|Page::Filtered(_,_)|Page::Overdue);
+            let main=matches!(page,Page::Today|Page::Day(_)|Page::Inbox|Page::Search(_)|Page::Archive|Page::Filtered(_,_)|Page::Overdue|Page::Deadlines(_)|Page::Children(_));
             if main {
                 next.bind(env,a,&root,"open_settings",Action::Navigate(Page::Settings))?;
                 next.bind(env,a,&root,"nav_overdue",Action::Navigate(Page::Overdue))?;
@@ -526,6 +537,7 @@ impl Ui {
             } else if matches!(page, Page::Drafts | Page::Trash) {
                 next.editor_lists(env,a,&root,store,page==Page::Trash)?;
             } else if page == Page::Settings {
+                next.bind(env,a,&root,"open_import",Action::Push(Page::Import))?;
                 next.bind(env,a,&root,"open_vault",Action::Push(Page::Vault))?;
                 next.bind(env,a,&root,"notify_access",Action::AlertAccess)?;
                 next.permission_button = Some(named_ref(env,a,&root,"notify_access")?);
@@ -579,20 +591,24 @@ impl Ui {
                     next.bind(env, a, &root, key, Action::Navigate(to))?;
                 }
                 let hidden = store.hidden_tasks()?;
-                let tasks: Vec<_> = store.tasks()?.into_iter().filter(|t| !hidden.contains(&t.id)).collect();
                 let blocks: Vec<_> = store.blocks_between(today)?.into_iter().filter(|b| !hidden.contains(&b.task_id)).collect();
                 let all = view(env, a, &root, "today_all")?;
-                let labels=store.labels()?;
+                next.free_interval(env,a,&root,store,today,now,&blocks)?;
                 let planned:std::collections::HashSet<_>=blocks.iter().map(|b| &b.task_id).collect();
-                let done=tasks.iter().filter(|t|t.done && planned.contains(&t.id)).count();
+                let done=if planned.is_empty(){0}else{store.done_in_window(today)?};
                 dawn::field(env,a,&root,"day_count",&if planned.is_empty(){String::new()}else{format!("{done} из {} готово",planned.len())})?;
+                for name in ["day_count","day_progress"]{
+                    let el=view(env,a,&root,name)?;
+                    visible(env,&el,!planned.is_empty())?;
+                }
                 dawn::progress(env,a,&root,"day_progress",100*done/planned.len().max(1))?;
                 let empty = view(env, a, &root, "today_empty")?;
                 visible(env, &empty, blocks.is_empty())?;
 
                 let mut visuals = Vec::new();
-                for b in &blocks {
-                    if let Some(t) = tasks.iter().find(|t| t.id == b.task_id) {
+                let (first,limit)=next.page_controls(env,a,&all,blocks.len(),36)?;
+                for b in blocks.iter().skip(first).take(limit) {
+                    if let Some(t)=store.agenda_line(&b.task_id)? {
                         let label = format!(
                             "{}–{}  {}{}",
                             time::clock(b.span.start_utc())?,
@@ -601,16 +617,23 @@ impl Ui {
                             t.title
                         );
                         env.with_local_frame(24, |env| {
-                            let mut info=labels.get(&t.id).map(|v|v.project.clone()).unwrap_or_default();
-                            let plan=store.task_plan(&t.id)?;
-                            if !plan.checklist.is_empty(){
+                            let mut info=t.project.clone();
+                            if t.total>0{
                                 if !info.is_empty(){info.push_str("  /  ");}
-                                info.push_str(&format!("{} из {} пунктов",plan.checklist.iter().filter(|v|v.done).count(),plan.checklist.len()));
+                                info.push_str(&format!("{} из {} пунктов",t.checked,t.total));
                             }
-                            next.agenda(env,a,&all,t,Some(b),&info,now)
+                            if let Some(at)=t.deadline.filter(|_|!t.done){
+                                if !info.is_empty(){info.push('\n');}
+                                let when=if at>=today.start_utc() && at<today.end_utc(){
+                                    format!("до {}",time::clock(at)?)
+                                }else{time::short_date(at)?};
+                                let label=if at<now{"Просрочено"}else{"Срок"};
+                                info.push_str(&format!("{label} · {when}"));
+                            }
+                            next.agenda(env,a,&all,(&b.task_id,&t).into(),Some(b),&info,now,None)
                         })?;
                         visuals.push(grid::Block {
-                            id: t.id.clone(),
+                            id: b.task_id.clone(),
                             label,
                             title: format!("{}{}", if t.done { "✓ " } else { "" }, t.title),
                             span: b.span,
@@ -619,22 +642,37 @@ impl Ui {
                 }
                 // An empty 24-hour grid would auto-scroll past the explanation.
                 // Keep the first action and any overdue cards in the viewport.
-                if !visuals.is_empty() {
+                if !visuals.is_empty() && blocks.len()<=limit {
                     let toggle = view(env, a, &root, "day_view")?;
                     visible(env, &toggle, true)?;
                     next.bind(env, a, &root, "day_view", Action::ToggleGrid)?;
                     next.grid = Some(grid::Grid::new(env, a, &root, today, visuals)?);
                 }
-                let overdue = store.overdue(time::now())?.into_iter().filter(|t| !hidden.contains(&t.id)).collect::<Vec<_>>();
+                let deadlines=dawn::loose_deadlines(store,today,now,&blocks)?;
+                let due_button=view(env,a,&root,"day_due")?;
+                visible(env,&due_button,!deadlines.is_empty())?;
+                if !deadlines.is_empty(){
+                    let label=if today==actual{"Срок сегодня"}else{"Срок на этот день"};
+                    button_text(env,&due_button,&format!("{label}   ·   {}",deadlines.len()))?;
+                    next.bind(env,a,&root,"day_due",Action::Push(Page::Deadlines(today.start_utc())))?;
+                    let due=view(env,a,&root,"due_tasks")?;
+                    for (id,stamp) in deadlines.iter().take(4){
+                        if let Some(t)=store.agenda_line(id)?{
+                            env.with_local_frame(24,|env|next.agenda(env,a,&due,(id,&t).into(),None,&format!("До {}",time::clock(*stamp)?),now,None))?;
+                        }
+                    }
+                }
+                let (missed,overdue) = if today==actual {store.missed_summary(now,today)?}else{(0,Vec::new())};
                 let column = view(env, a, &root, "overdue_tasks")?;
                 let overdue_button=view(env,a,&root,"nav_overdue")?;
-                button_text(env,&overdue_button,&if overdue.is_empty(){"Нет просроченных задач".into()}else{format!("Просрочено   ·   {}",overdue.len())})?;
-                if overdue.is_empty(){int(env,&overdue_button,"setTextColor",0xff536878u32 as i32)?;}
-                for t in overdue {
-                    env.with_local_frame(24, |env| {
-                        let deadline=store.task_plan(&t.id)?.deadline_utc.map(time::format).transpose()?.unwrap_or_default();
-                        next.agenda(env,a,&column,&t,None,&deadline,now)
-                    })?;
+                button_text(env,&overdue_button,&format!("Просрочено   ·   {missed}"))?;
+                visible(env,&overdue_button,missed>0)?;
+                for (id,at) in overdue {
+                    if let Some(t)=store.agenda_line(&id)? {
+                        env.with_local_frame(24, |env| {
+                            next.agenda(env,a,&column,(&id,&t).into(),None,&time::short_date(at)?,now,None)
+                        })?;
+                    }
                 }
             } else {
                 if page == Page::Inbox {
@@ -645,7 +683,7 @@ impl Ui {
                 let search = view(env, a, &root, "search_bar")?;
                 let switch = view(env, a, &root, "archive_switch")?;
                 let show=view(env,a,&root,"show_search")?;
-                let searchable=!matches!(page,Page::Overdue|Page::Filtered(_,_));
+                let searchable=!matches!(page,Page::Overdue|Page::Filtered(_,_)|Page::Deadlines(_)|Page::Children(_));
                 visible(env,&show,searchable)?;
                 if searchable {
                     let group=env.new_global_ref(&search)?;
@@ -663,7 +701,18 @@ impl Ui {
                         counts.1 += 1;
                     }
                 }
-                let items = if let Page::Filtered(tag,ref name)=page {
+                let items = if matches!(page,Page::Deadlines(_)|Page::Children(_)){
+                    visible(env,&search,false)?;
+                    button_text(env,&switch,"‹  Назад")?;
+                    next.bind(env,a,&root,"archive_switch",Action::Return)?;
+                    if let Page::Deadlines(day)=page{
+                        let by_id:std::collections::HashMap<_,_>=tasks.iter().map(|t|(&t.id,t)).collect();
+                        let span=time::day(day)?;
+                        dawn::loose_deadlines(store,span,time::now(),&store.blocks_between(span)?)?.into_iter().filter_map(|(id,_)|by_id.get(&id).map(|t|(*t).clone())).collect()
+                    }else if let Page::Children(ref id)=page{
+                        tasks.iter().filter(|t|t.parent_id.as_ref()==Some(id)).cloned().collect()
+                    }else{vec![]}
+                }else if let Page::Filtered(tag,ref name)=page {
                     visible(env,&search,false)?;
                     button_text(env,&switch,"Сбросить фильтр")?;
                     next.bind(env,a,&root,"archive_switch",Action::Navigate(Page::Inbox))?;
@@ -674,7 +723,7 @@ impl Ui {
                 } else if page == Page::Overdue {
                     visible(env, &search, false)?;
                     visible(env, &switch, false)?;
-                    store.overdue(time::now())?.into_iter().filter(|t| !hidden.contains(&t.id)).collect::<Vec<_>>()
+                    store.overdue(time::now())?.into_iter().rev().filter(|t| !hidden.contains(&t.id)).collect::<Vec<_>>()
                 } else {
                     let query = if let Page::Search(q) = &page { q.as_str() } else { "" };
                     let editor = named_ref(env, a, &root, "search_text")?;
@@ -704,6 +753,15 @@ impl Ui {
                     set_text(env,&title,&caption)?;
                     set_text(env,&empty,"Нет задач с таким фильтром.")?;
                 }
+                if let Page::Deadlines(day)=page{
+                    let date=time::format(day)?;
+                    set_text(env,&title,&format!("Сроки · {}.{}",&date[8..10],&date[5..7]))?;
+                    set_text(env,&empty,"Нет открытых задач со сроком на этот день.")?;
+                }
+                if matches!(page,Page::Children(_)){
+                    set_text(env,&title,"Подзадачи")?;
+                    set_text(env,&empty,"В этой задаче пока нет подзадач.")?;
+                }
                 if page == Page::Archive {
                     set_text(env, &title, "Завершённые")?;
                     set_text(env, &empty, "Завершённых задач пока нет.")?;
@@ -713,33 +771,12 @@ impl Ui {
                 }
                 visible(env, &empty, items.is_empty())?;
                 let schedule = store.schedule_summary()?;
+                let deadlines = store.task_deadlines()?;
                 const PAGE_SIZE: usize = 60;
                 let count=items.len();
-                let start=next.list_offset.min(count.saturating_sub(1)/PAGE_SIZE*PAGE_SIZE);
-                next.list_offset=start;
-                let end=(start+PAGE_SIZE).min(count);
-                if count>PAGE_SIZE {
-                    let note=new_view(env,a,"android/widget/TextView")?;
-                    set_text(env,&note,&format!("{}–{} из {} · поиск по всем задачам",start+1,end,count))?;
-                    add(env,&column,&note)?;
-                    for (label,offset) in [("← Назад",start.saturating_sub(PAGE_SIZE)),("Далее →",end)] {
-                        if offset==start || offset>=count {continue}
-                        let b=inflate(env,a,"chat_model")?;
-                        button_text(env,&b,label)?;
-                        add(env,&column,&b)?;
-                        next.clicks.push(Click{button:env.new_global_ref(b)?,action:Action::ListOffset(offset)});
-                    }
-                }
+                let (start,_) = next.page_controls(env,a,&column,count,PAGE_SIZE)?;
                 for t in items.into_iter().skip(start).take(PAGE_SIZE) {
                     env.with_local_frame(24, |env| {
-                        if page == Page::Overdue {
-                            if let Some(at) = store.task_plan(&t.id)?.deadline_utc {
-                                let stamp = new_view(env, a, "android/widget/TextView")?;
-                                set_text(env, &stamp, &format!("Срок: {}", time::format(at)?))?;
-                                int(env, &stamp, "setTextColor", 0xff991b1b_u32 as i32)?;
-                                add(env, &column, &stamp)?;
-                            }
-                        }
                         let mut stamp = String::new();
                         if let Some(&(start, count)) = schedule.get(&t.id) {
                             let date = time::local(start)?;
@@ -749,24 +786,22 @@ impl Ui {
                                 stamp.push_str(&format!("  ·  ещё {}", count - 1));
                             }
                         }
-                        next.agenda(env,a,&column,&t,None,&stamp,time::now())?;
-                        if let Some(l)=labels.get(&t.id){ Self::badges(env,a,&column,l)?; }
                         let mut details = Vec::new();
+                        if !stamp.is_empty(){ details.push(stamp); }
+                        if let Some(&at)=deadlines.get(&t.id){
+                            details.push(format!("Срок · {}",time::short_date(at)?));
+                        }
                         if let Some(parent) = t.parent_id.as_ref().and_then(|id| tasks.iter().find(|p| &p.id == id)) {
-                            details.push(format!("В задаче: {}", parent.title));
+                            details.push(format!("В задаче «{}»", parent.title));
                         }
                         if let Some((done, total)) = progress.get(t.id.as_str()) {
-                            details.push(format!("Подзадачи: {done}/{total}"));
+                            details.push(format!("Подзадачи · {done} из {total}"));
                         }
-                        if !details.is_empty() {
-                            let note = new_view(env, a, "android/widget/TextView")?;
-                            set_text(env, &note, &details.join("  ·  "))?;
-                            int(env, &note, "setTextColor", 0xff475569_u32 as i32)?;
-                            add(env, &column, &note)?;
-                        }
+                        next.agenda(env,a,&column,(&t).into(),None,&details.join("\n"),time::now(),labels.get(&t.id))?;
                         Result::<()>::Ok(())
                     })?;
                 }
+                if count>PAGE_SIZE { next.page_controls(env,a,&column,count,PAGE_SIZE)?; }
             }
         }
         // Do not steal autofocus to the first field and open IME on navigation.
@@ -918,7 +953,13 @@ impl Ui {
                 set_text(env, &heading, &format!("Подзадачи: {done}/{}", children.len()))?;
             }
             let rows = view(env, a, root, "subtask_rows")?;
-            for child in children {
+            if children.len()>40{
+                let link=inflate(env,a,"task_row")?;
+                button_text(env,&link,&format!("Все подзадачи · {}  ›",children.len()))?;
+                add(env,&rows,&link)?;
+                self.clicks.push(Click{button:env.new_global_ref(link)?,action:Action::Push(Page::Children(id.clone().unwrap()))});
+            }
+            for child in children.into_iter().take(40) {
                 let label = if child.done {
                     format!("✓  {}", child.title)
                 } else {
@@ -1084,6 +1125,7 @@ impl Ui {
             }
         }
         if let Some(note)=self.note.as_mut(){ note.checkpoint(env,store,false)?; }
+        self.poll_import(env,a,store)?;
         self.poll_vault(env,a,store)?;
         self.poll_chat(env,a,store)?;
         self.poll_sync(env, a, store)?;
@@ -1134,6 +1176,22 @@ impl Ui {
                 Action::Knowledge(command)=>{
                     let command=command.clone();
                     self.knowledge_command(env,a,store,&command)?;
+                }
+                Action::Return=>self.pop_page(env,a,store)?,
+                Action::Gap(start)=>{
+                    let start=*start;
+                    let available=store.draft("new")?.is_none();
+                    self.push_page(env,a,store,Page::Card(None))?;
+                    if available{
+                        if let Some(card)=self.card.as_mut(){
+                            set_text(env,card.start.as_obj(),&time::format(start)?)?;
+                            set_text(env,card.minutes.as_obj(),"30")?;
+                            if let Some(root)=self.quick_root.as_ref(){
+                                dawn::field(env,a,root.as_obj(),"quick_time",&format!("{} · 30 мин",time::clock(start)?))?;
+                            }
+                            card.last_values=card.inputs(env)?;
+                        }
+                    }
                 }
                 Action::Quick=>self.push_page(env,a,store,Page::Card(None))?,
                 Action::Expand(root)=>{dawn::sheet(env,a,root.as_obj(),false)?; self.quick_root=None;},
@@ -1334,6 +1392,7 @@ impl Ui {
                     };
                     self.picker = Some(picker::Picker::show(env, a, *field, target.clone())?);
                 }
+                Action::Import(cmd)=>self.import_command(env,a,store,cmd.clone())?,
                 Action::Vault(cmd)=>self.vault_cmd(env,a,store,*cmd)?,
                 Action::Transfer(action) => self.transfer_action(env, a, store, *action)?,
                 Action::SaveSync => self.save_sync_settings(env, store)?,

@@ -575,12 +575,12 @@ impl Assistant {
                 let mut result = (|| -> R<Outcome> {
                     if cmd==Command::Import {
                         let doc=file.as_deref().ok_or("Выбери базу.")?;
-                        return Batch::prepare(&doc.tables().collect::<Vec<_>>(),&stop).map(Outcome::Import);
+                        return super::import_ui::preview(doc,&stop,&path.with_file_name("planner.sqlite3")).map(Outcome::Import);
                     }
                     if cmd==Command::CommitImport {
                         let mut store=Store::open(&path.with_file_name("planner.sqlite3")).map_err(|_|STORAGE)?;
                         let (added,existing)=batch.ok_or("Открой импорт заново.")?.apply(&mut store)?;
-                        return Ok(Outcome::Saved(format!("Добавлено задач: {added} · уже было: {existing}. Проверь входящие и завершённые.")));
+                        return Ok(Outcome::Saved(format!("Добавлено — {added} · уже было — {existing}. Итог и отмена в настройках → «Импорт задач».")));
                     }
                     if cmd==Command::SaveText {
                         let report=prepared.as_ref().and_then(|p|p.overview.as_deref()).ok_or("Сначала открой обзор базы.")?;
@@ -991,6 +991,7 @@ impl Views {
             {
                 "Пауза"
             }
+            Panel::ConfirmImport if s.batch.as_ref().is_some_and(|b|b.to_add()==0)=>"Закрыть",
             Panel::ConfirmImport => "Добавить задачи",
             Panel::ConfirmExport => "Сохранить строки в TXT",
             Panel::Feed
@@ -1763,6 +1764,9 @@ impl Ui {
                         s.begin(env, a, path, DeleteOrder(s.orders[i].id), String::new());
                     }
                     Panel::ConfirmImport => {
+                        if s.batch.as_ref().is_some_and(|b|b.to_add()==0){
+                            return self.panel(env,a,store,Panel::Feed)
+                        }
                         s.begin(env, a, path, CommitImport, String::new());
                     }
                     Panel::ConfirmExport => {

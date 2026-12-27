@@ -9,7 +9,7 @@ mod assistant;
 mod knowledge;
 pub use knowledge::{Entry,EntryText,EntryFilter};
 mod planning;
-pub use planning::{Labels, PlanningEdit};
+pub use planning::{AgendaLine, Labels, PlanningEdit};
 mod editor;
 mod portable;
 pub use portable::{PortableCounts, PortableImport, PORTABLE_LIMIT};
@@ -55,7 +55,7 @@ impl Store {
         ];
         let Some(pending) = MIGRATIONS
             .get(version.min(5) as usize..)
-            .filter(|_| version <= 21)
+            .filter(|_| version <= 22)
         else {
             return Err(format!("Неподдерживаемая версия базы данных ({version}).").into());
         };
@@ -108,6 +108,7 @@ impl Store {
         if version < 19 { tx.execute_batch(include_str!("migration_019_knowledge.sql"))?; }
         if version < 20 { tx.execute_batch(include_str!("migration_020_reminders.sql"))?; }
         if version < 21 { tx.execute_batch(include_str!("migration_021_exchange.sql"))?; }
+        if version < 22 { tx.execute_batch(include_str!("migration_022_task_import.sql"))?; }
         tx.commit()?;
         reminders::observe(&db);
         Ok(Self(db))

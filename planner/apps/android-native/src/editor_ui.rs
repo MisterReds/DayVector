@@ -240,12 +240,22 @@ impl Ui {
         }
         let message=match (trash,rows.is_empty()) {
             (true,true)=>"Корзина пуста.",
-            (true,false)=>"Восстановление вернёт задачу и её подзадачи. Корзина действует на этом устройстве. В копии и при синхронизации задачи остаются.",
+            (true,false)=>"Восстановление вернёт задачу и её подзадачи. Целый перенос можно вернуть через «Импорт задач». При сверке папки передаётся и состояние корзины.",
             (false,true)=>"Нет незавершённых правок.",
-            (false,false)=>"Открой карточку, чтобы продолжить. Черновики хранятся только на этом устройстве.",
+            (false,false)=>"Открой карточку, чтобы продолжить. Черновики включаются в защищённую копию.",
         };
-        set_text(env, &info, message)?;
-        for (label, action) in rows {
+        const SIZE:usize=40;
+        let count=rows.len();
+        let start=self.list_offset.min(count.saturating_sub(1)/SIZE*SIZE);
+        self.list_offset=start;
+        let end=(start+SIZE).min(count);
+        let mut page=rows.into_iter().skip(start).take(SIZE).collect::<Vec<_>>();
+        if count>SIZE{
+            set_text(env,&info,&format!("{}–{end} из {count}\n{message}",start+1))?;
+            if start>0{page.insert(0,("‹  Предыдущие".into(),Action::ListOffset(start-SIZE)));}
+            if end<count{page.push(("Следующие  ›".into(),Action::ListOffset(end)));}
+        }else{set_text(env, &info, message)?;}
+        for (label, action) in page {
             env.with_local_frame(16, |env| -> Result<()> {
                 let button = inflate(env, a, "task_row")?;
                 button_text(env, &button, &label)?;

@@ -1,15 +1,41 @@
-use super::{sqlite_preview::Table, Store};
-use planner_domain::{CardDraft, Title};
+//! Deterministic local transfer of tasks from a read-only document. The same
+//! preview and atomic commit serve Settings and Chat. No SQL leaves the app.
+#[path = "task_import_fields.rs"]
+mod fields;
+#[path = "task_import_history.rs"]
+mod history;
+use super::{sqlite_preview::Table, Labels, PlanningEdit, Store};
+use fields::*;
+pub use history::Receipt;
+use planner_domain::{CardDraft, TimeSpan, Title};
+use ring::digest::{Context, SHA256};
 use serde_json::Value;
-use std::{collections::HashMap, sync::atomic::AtomicBool};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::atomic::AtomicBool,
+};
 type R<T> = Result<T, &'static str>;
+type Hash = [u8; 32];
+const ERR: &str = "Не удалось записать задачи. Импорт отменён.";
 struct Row {
     title: Title,
     body: String,
     done: bool,
+    deadline: Option<i64>,
+    block: Option<TimeSpan>,
+    labels: Labels,
+    source_id: Option<String>,
+    parent_key: Option<String>,
+    parent: Option<usize>,
 }
+type Matches = Vec<Option<(String, bool)>>;
 pub struct Batch {
     rows: Vec<Row>,
+    order: Vec<usize>,
+    source: String,
+    fingerprint: Hash,
+    skipped: usize,
+    expected: Option<Matches>,
     pub preview: String,
 }
 fn key(s: &str) -> String {
@@ -20,198 +46,585 @@ fn col(t: &Table, names: &[&str]) -> Option<usize> {
         .iter()
         .find_map(|n| t.columns.iter().position(|s| key(s) == *n))
 }
-fn flag(v: &Value) -> Option<bool> {
-    match v {
-        Value::Null => Some(false),
-        Value::Bool(b) => Some(*b),
-        _ => match v
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| v.to_string())
-            .trim()
-            .to_lowercase()
-            .as_str()
-        {
-            "1" | "true" | "yes" | "done" | "completed" => Some(true),
-            "0" | "false" | "no" | "" | "open" | "active" => Some(false),
-            _ => None,
-        },
+#[derive(Default)]
+struct Stats {
+    deleted: usize,
+    invalid: usize,
+    unknown: usize,
+    broken_dates: usize,
+    unresolved: usize,
+    dropped_tags: usize,
+    dropped_projects: usize,
+}
+fn labels(
+    cells: &[Value],
+    m: &Mapping,
+    map: &Relations,
+    source_id: &Option<String>,
+    s: &mut Stats,
+) -> Labels {
+    let project = field(cells, m.project);
+    let mut name = text(field(cells, m.project_name))
+        .or_else(|| {
+            id(project)
+                .as_ref()
+                .and_then(|p| map.projects.get(p))
+                .map(String::as_str)
+        })
+        .or_else(|| {
+            if m.literal_project {
+                text(project)
+                    .filter(|n| n.parse::<i64>().is_err() && uuid::Uuid::parse_str(n).is_err())
+            } else {
+                None
+            }
+        });
+    if name.is_some_and(|n| Labels::parse(n, "").is_err()) {
+        name = None;
     }
+    if name.is_none() && (!missing(project) || !missing(field(cells, m.project_name))) {
+        s.dropped_projects += 1;
+    }
+    let mut tags = Vec::new();
+    let t = field(cells, m.tags);
+    if let Some(input) = text(t) {
+        if input.len() > 4096 {
+            s.dropped_tags += 1;
+        } else if input.starts_with('[') {
+            match serde_json::from_str::<Vec<String>>(input) {
+                Ok(values) => tags = values,
+                Err(_) => s.dropped_tags += 1,
+            }
+        } else {
+            tags.extend(input.split([',', ';']).map(str::to_owned));
+        }
+    } else if !missing(t) {
+        s.dropped_tags += 1;
+    }
+    if let Some(linked) = source_id.as_ref().and_then(|v| map.tags.get(v)) {
+        tags.extend(linked.iter().cloned());
+    }
+    let mut valid = Vec::new();
+    let mut seen = HashSet::new();
+    for t in &tags {
+        let t = t.trim().trim_start_matches('#').trim();
+        if t.is_empty() || !seen.insert(t.to_lowercase()) {
+            continue;
+        }
+        if t.contains(',') || Labels::parse("", t).is_err() || valid.len() >= 12 {
+            s.dropped_tags += 1;
+        } else {
+            valid.push(t);
+        }
+    }
+    Labels::parse(name.unwrap_or(""), &valid.join(",")).unwrap_or_default()
+}
+fn row(
+    cells: &[Value],
+    m: &Mapping,
+    map: &Relations,
+    local: LocalTime,
+    s: &mut Stats,
+) -> Option<Row> {
+    let status = field(cells, m.status);
+    if deleted(field(cells, m.deleted))
+        || deleted(field(cells, m.deleted_time))
+        || text(status).is_some_and(|v| {
+            matches!(
+                key(v).as_str(),
+                "deleted" | "trashed" | "removed" | "удалено"
+            )
+        })
+    {
+        s.deleted += 1;
+        return None;
+    }
+    let title = Title::parse(&cells[m.title].as_str()?.replace(['\r', '\n'], " ")).ok()?;
+    if title.as_str().len() > 4096 {
+        return None;
+    }
+    let body = match field(cells, m.body) {
+        Value::Null => String::new(),
+        Value::String(s) if !s.contains('\0') => s.clone(),
+        _ => return None,
+    };
+    let done = if m.done.is_some() {
+        flag(field(cells, m.done))
+    } else if m.done_time.is_some() {
+        let v = field(cells, m.done_time);
+        flag(v).or_else(|| date(v, local, true).map(|_| true))
+    } else {
+        flag(status)
+    }
+    .unwrap_or_else(|| {
+        s.unknown += 1;
+        false
+    });
+    let due = field(cells, m.due);
+    let deadline = date(due, local, true);
+    if deadline.is_none() && !missing(due) {
+        s.broken_dates += 1;
+    }
+    let start = field(cells, m.start);
+    let end = field(cells, m.end);
+    let duration = field(cells, m.minutes);
+    let block = date(start, local, false).and_then(|a| {
+        let b = date(end, local, false).or_else(|| {
+            let n = duration.as_i64().or_else(|| text(duration)?.parse().ok())?;
+            if !missing(end) || !(1..=1440).contains(&n) {
+                return None;
+            }
+            a.checked_add(n * 60)
+        })?;
+        if b - a > 86400 {
+            return None;
+        }
+        TimeSpan::new(a, b).ok()
+    });
+    if block.is_none() && (!missing(start) || !missing(end)) {
+        s.broken_dates += 1;
+    }
+    let source_id = id(field(cells, m.id));
+    let parent_key = id(field(cells, m.parent)).filter(|k| k != "0" && k != "-1");
+    let labels = labels(cells, m, map, &source_id, s);
+    Some(Row {
+        title,
+        body,
+        done,
+        deadline,
+        block,
+        labels,
+        source_id,
+        parent_key,
+        parent: None,
+    })
+}
+fn hierarchy(rows: &mut [Row], stats: &mut Stats) -> Vec<usize> {
+    let mut ids = HashMap::new();
+    for (i, r) in rows.iter().enumerate() {
+        if let Some(id) = &r.source_id {
+            ids.entry(id.clone())
+                .and_modify(|k| *k = None)
+                .or_insert(Some(i));
+        }
+    }
+    let mut children = vec![Vec::new(); rows.len()];
+    let mut queue = VecDeque::new();
+    for (i, r) in rows.iter_mut().enumerate() {
+        if let Some(k) = &r.parent_key {
+            r.parent = ids.get(k).copied().flatten().filter(|p| *p != i);
+            if r.parent.is_none() {
+                stats.unresolved += 1;
+            }
+        }
+        if let Some(p) = r.parent {
+            children[p].push(i);
+        } else {
+            queue.push_back((i, 0));
+        }
+    }
+    let mut order = Vec::with_capacity(rows.len());
+    let mut seen = vec![false; rows.len()];
+    while let Some((i, depth)) = queue.pop_front() {
+        seen[i] = true;
+        order.push(i);
+        for &child in &children[i] {
+            if depth >= 128 {
+                rows[child].parent = None;
+                stats.unresolved += 1;
+                queue.push_back((child, 0));
+            } else {
+                queue.push_back((child, depth + 1));
+            }
+        }
+    }
+    // Keep the content even for corrupt cycles, never attach it arbitrarily.
+    for (i, r) in rows.iter_mut().enumerate() {
+        if !seen[i] {
+            r.parent = None;
+            stats.unresolved += 1;
+            order.push(i);
+        }
+    }
+    order
 }
 impl Batch {
     pub fn prepare(tables: &[&Table], stop: &AtomicBool) -> R<Self> {
-        let mut found = tables.iter().copied().filter(|t| {
-            matches!(
-                key(&t.name).as_str(),
-                "task"
-                    | "tasks"
-                    | "taskentity"
-                    | "taskentities"
-                    | "tasktable"
-                    | "tbltasks"
-                    | "todo"
-                    | "todos"
-                    | "todoitems"
-                    | "задачи"
-                    | "задача"
-            )
-        });
-        let t = found
-            .next()
-            .ok_or("Не нашёл таблицу задач. Открой «Обзор» и проверь названия таблиц.")?;
-        if found.next().is_some() {
-            return Err("Найдено несколько таблиц задач. Нужна база с одной таблицей задач.");
-        }
-        let title = col(
-            t,
-            &[
-                "title",
-                "tasktitle",
-                "name",
-                "taskname",
-                "summary",
-                "content",
-                "text",
-                "название",
-            ],
-        )
-        .ok_or("Не нашёл столбец названия задачи. Проверь «Обзор».")?;
-        let body = col(
-            t,
-            &[
-                "description",
-                "bodymd",
-                "body",
-                "notes",
-                "note",
-                "details",
-                "taskdescription",
-                "описание",
-            ],
-        );
-        let done = col(
-            t,
-            &[
-                "done",
-                "isdone",
-                "completed",
-                "iscompleted",
-                "iscomplete",
-                "finished",
-                "isfinished",
-                "checked",
-                "ischecked",
-                "выполнено",
-            ],
-        );
-        let deleted = col(
-            t,
-            &["deleted", "isdeleted", "istrashed", "intrash", "isremoved"],
-        );
+        Self::prepare_local(tables, stop, fields::utc)
+    }
+    pub fn prepare_local(tables: &[&Table], stop: &AtomicBool, local: LocalTime) -> R<Self> {
+        let t = choose(tables)?;
+        let m = Mapping::new(t)?;
+        let links = Relations::read(tables, t, &m, stop)?;
+        let mut stats = Stats {
+            dropped_tags: links.missing_tags,
+            ..Default::default()
+        };
         let mut rows = Vec::new();
         let mut bytes = 0;
         let total = t.scan_for_agent(stop, |_, cells| {
-            if deleted.is_some_and(|i| flag(&cells[i]) != Some(false)) {
-                return Ok(());
+            let deleted = stats.deleted;
+            if let Some(r) = row(cells, &m, &links, local, &mut stats) {
+                bytes += r.title.as_str().len()
+                    + r.body.len()
+                    + r.labels.project.len()
+                    + r.labels.tags.iter().map(String::len).sum::<usize>();
+                if rows.len() >= 25000 || bytes > 24 * 1024 * 1024 {
+                    return Err(
+                        "Больше 25 000 задач или 24 МБ текста. Раздели базу. Ничего не добавлено.",
+                    );
+                }
+                rows.push(r);
+            } else if deleted == stats.deleted {
+                stats.invalid += 1;
             }
-            let Some(s) = cells[title].as_str() else {
-                return Ok(());
-            };
-            let Ok(title) = Title::parse(&s.replace(['\r', '\n'], " ")) else {
-                return Ok(());
-            };
-            let body = match body.map(|i| &cells[i]) {
-                None | Some(Value::Null) => "",
-                Some(Value::String(b)) if !b.contains('\0') => b,
-                _ => return Ok(()),
-            };
-            let Some(done) = done.map_or(Some(false), |i| flag(&cells[i])) else {
-                return Ok(());
-            };
-            bytes += title.as_str().len() + body.len();
-            if rows.len() >= 25000 || bytes > 24 * 1024 * 1024 {
-                return Err(
-                    "Больше 25 000 задач или 24 МБ текста. Раздели базу. Ничего не добавлено.",
-                );
-            }
-            rows.push(Row {
-                title,
-                body: body.into(),
-                done,
-            });
             Ok(())
         })?;
         if rows.is_empty() {
-            return Err("Нет подходящих задач. Проверь заголовки и статусы в «Обзоре».");
+            return Err(
+                "Нет подходящих задач. Проверь удалённые записи, названия и описания в «Обзоре».",
+            );
         }
+        let order = hierarchy(&mut rows, &mut stats);
+        let mut hash = Context::new(&SHA256);
+        for r in &rows {
+            let data = serde_json::to_vec(&(
+                r.title.as_str(),
+                &r.body,
+                r.done,
+                r.deadline,
+                r.block.map(|v| (v.start_utc(), v.end_utc())),
+                &r.labels.project,
+                &r.labels.tags,
+                &r.source_id,
+                r.parent,
+            ))
+            .map_err(|_| ERR)?;
+            hash.update(&(data.len() as u64).to_le_bytes());
+            hash.update(&data);
+        }
+        let fingerprint = hash.finish().as_ref().try_into().map_err(|_| ERR)?;
         let label = |c: Option<usize>| c.map_or("нет", |i| t.columns[i].as_str());
-        let examples = rows
-            .iter()
-            .take(3)
-            .map(|r| {
-                format!(
-                    "• {}",
-                    r.title.as_str().chars().take(60).collect::<String>()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
         let closed = rows.iter().filter(|r| r.done).count();
-        let preview=format!("{} · строк {total}\nОткрытых {} · завершённых {closed}\nПропущено {} (удалённые или неподходящие)\n\nНазвание — {}\nОписание — {}\nВыполнение — {}\nУдаление — {}\n\n{examples}\n\nЕсли поля статуса нет, задачи считаются открытыми. Сроки, проекты, связи и напоминания не переносятся. Совпадения по названию и описанию пропускаются. При включённой синхронизации задачи попадут в очередь.",t.name,rows.len()-closed,total-rows.len() as u64,t.columns[title],label(body),label(done),label(deleted));
-        Ok(Self { rows, preview })
+        let children = rows.iter().filter(|r| r.parent.is_some()).count();
+        let due = rows.iter().filter(|r| r.deadline.is_some()).count();
+        let blocks = rows.iter().filter(|r| r.block.is_some()).count();
+        let projects = rows.iter().filter(|r| !r.labels.project.is_empty()).count();
+        let tags = rows.iter().filter(|r| !r.labels.tags.is_empty()).count();
+        let skipped = stats.deleted + stats.invalid;
+        let mut preview=format!("{} · строк {total}\nОткрытых {} · завершённых {closed}\nПропущено {skipped} · в том числе удалённых {}\n\nПодзадачи {children} · сроки {due}\nБлоки времени {blocks}\nС проектом {projects} · с тегами {tags}\n",t.name,rows.len()-closed,stats.deleted);
+        let done = m.done.or(m.done_time).or(m.status);
+        if done.is_none() {
+            preview.push_str("\nСтатус не найден. Задачи будут открытыми.\n");
+        }
+        for (n, why) in [
+            (stats.unknown, "Неизвестный статус, оставим открытыми"),
+            (
+                stats.unresolved,
+                "Не удалось связать с родителем, сохраним отдельно",
+            ),
+            (stats.dropped_tags, "Пропущено тегов или связей"),
+            (stats.dropped_projects, "Не распознано проектов"),
+            (stats.broken_dates, "Не распознано сроков или интервалов"),
+        ] {
+            if n > 0 {
+                preview.push_str(&format!("\n{why} — {n}"));
+            }
+        }
+        preview.push_str("\nПримеры\n");
+        for r in rows.iter().take(3) {
+            preview.push_str(&format!(
+                "• {}\n",
+                r.title.as_str().chars().take(64).collect::<String>()
+            ));
+        }
+        preview.push_str(&format!(
+            "\nНазвание — {}\nОписание — {}\nВыполнение — {}\nУдаление — {}",
+            t.columns[m.title],
+            label(m.body),
+            label(done),
+            label(m.deleted.or(m.deleted_time))
+        ));
+        for (caption, i) in [
+            ("Срок", m.due),
+            ("Начало", m.start),
+            ("Конец", m.end),
+            ("Минуты", m.minutes),
+            ("Родитель", m.parent),
+            ("Проект", m.project_name.or(m.project)),
+            ("Теги", m.tags),
+        ] {
+            if i.is_some() {
+                preview.push_str(&format!("\n{caption} — {}", label(i)));
+            }
+        }
+        if links.linked {
+            preview.push_str("\nТеги из таблицы связей");
+        }
+        if due > 0 {
+            preview.push_str("\nСрок без времени — 23:59 на телефоне.");
+        }
+        preview.push_str("\n\nСовпадения по названию и описанию пропустим. Существующие задачи останутся прежними. Уведомления, файлы и история событий не переносятся. Если подключён домашний сервер, новые задачи попадут в очередь.");
+        Ok(Self {
+            source: t.name.clone(),
+            rows,
+            order,
+            skipped,
+            expected: None,
+            fingerprint,
+            preview,
+        })
+    }
+    fn match_ids(&self, tx: &rusqlite::Connection) -> R<Matches> {
+        let mut existing = HashMap::new();
+        let hidden = {
+            let mut q = tx.prepare("SELECT id FROM hidden_tasks").map_err(|_| ERR)?;
+            let records = q
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|_| ERR)?;
+            records
+                .collect::<rusqlite::Result<HashSet<_>>>()
+                .map_err(|_| ERR)?
+        };
+        for t in super::read_tasks(tx).map_err(|_| ERR)? {
+            existing
+                .entry((t.title, t.body_md))
+                .or_insert_with(VecDeque::new)
+                .push_back(t.id);
+        }
+
+        let mut matched = vec![None; self.rows.len()];
+        for &i in &self.order {
+            let r = &self.rows[i];
+            if let Some(old) = existing
+                .get_mut(&(r.title.as_str().to_owned(), r.body.clone()))
+                .and_then(|q| q.pop_front())
+            {
+                let is_hidden = hidden.contains(&old);
+                matched[i] = Some((old, is_hidden));
+            }
+        }
+        Ok(matched)
+    }
+    /// Attach the exact local matches to the review. Reject a changed decision
+    /// at commit time, including a parent moved to trash during the preview.
+    pub fn compare(mut self, store: &Store) -> R<Self> {
+        let tx = store.0.unchecked_transaction().map_err(|_| ERR)?;
+        let seen = history::seen(&tx, &self.fingerprint).map_err(|_| ERR)?;
+        let ids = if seen {
+            vec![Some((String::new(), false)); self.rows.len()]
+        } else {
+            self.match_ids(&tx)?
+        };
+        let existing = ids.iter().flatten().count();
+        let add = self.rows.len() - existing;
+        let hidden = ids.iter().flatten().filter(|(_, v)| *v).count();
+        let msg = if seen {
+            "Этот перенос уже сохранён. Проверь историю импорта.".to_owned()
+        } else {
+            let note = if hidden > 0 {
+                format!(" · в корзине {hidden}")
+            } else {
+                String::new()
+            };
+            format!("Добавим {add} · совпадений {existing}{note}")
+        };
+        self.preview = format!("{msg}\n\n{}", self.preview);
+        self.expected = Some(ids);
+        Ok(self)
+    }
+    pub fn to_add(&self) -> usize {
+        self.expected.as_ref().map_or(self.rows.len(), |m| {
+            m.iter().filter(|x| x.is_none()).count()
+        })
+    }
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
     }
     pub fn apply(&self, store: &mut Store) -> R<(usize, usize)> {
-        const ERR: &str = "Не удалось записать задачи. Импорт отменён.";
         let tx = store
             .0
             .transaction_with_behavior(super::TransactionBehavior::Immediate)
             .map_err(|_| ERR)?;
-        let mut existing = HashMap::new();
-        for t in super::read_tasks(&tx).map_err(|_| ERR)? {
-            *existing.entry((t.title, t.body_md)).or_insert(0usize) += 1;
+        if history::seen(&tx, &self.fingerprint).map_err(|_| ERR)? {
+            return Ok((0, self.rows.len()));
         }
-        let mut added = 0;
-        for r in &self.rows {
-            let title = r.title.as_str();
-            if let Some(n) = existing.get_mut(&(title.to_owned(), r.body.clone())) {
-                if *n > 0 {
-                    *n -= 1;
-                    continue;
+        let matched = self.match_ids(&tx)?;
+        if self
+            .expected
+            .as_ref()
+            .is_some_and(|before| before != &matched)
+        {
+            return Err("Список совпадений изменился. Открой перенос заново.");
+        }
+        let mut created = vec![false; self.rows.len()];
+        let mut ids = vec![None; self.rows.len()];
+        let mut new = Vec::new();
+        let server = super::sync::is_enabled(&tx).map_err(|_| ERR)?;
+        for &i in &self.order {
+            let r = &self.rows[i];
+            if let Some((old, hidden)) = &matched[i] {
+                if !hidden {
+                    ids[i] = Some(old.clone());
                 }
+                continue;
             }
-            Store::write_card(
-                &tx,
-                CardDraft {
-                    id: None,
-                    title: Title::parse(title)?,
-                    body_md: r.body.clone(),
-                    done: r.done,
-                    deadline_utc: None,
-                    block: None,
-                    checklist: vec![],
-                    parent_id: None,
-                },
-                None,
-                None,
-                None,
-            )
-            .map_err(|_| ERR)?;
-            added += 1;
+            let parent_id = r.parent.and_then(|p| ids[p].clone());
+            let draft = CardDraft {
+                id: None,
+                title: Title::parse(r.title.as_str())?,
+                body_md: r.body.clone(),
+                done: r.done,
+                parent_id,
+                deadline_utc: r.deadline,
+                block: r.block,
+                checklist: vec![],
+            };
+            let id = if server {
+                let edit = PlanningEdit {
+                    expected: &[],
+                    additional: vec![],
+                    labels: r.labels.clone(),
+                };
+                Store::write_card(&tx, draft, None, None, Some(edit))
+                    .map_err(|_| ERR)?
+                    .task
+                    .id
+            } else {
+                insert_local(&tx, draft, &r.labels).map_err(|_| ERR)?
+            };
+            let root = !r.parent.is_some_and(|p| created[p]);
+            created[i] = true;
+            new.push((id.clone(), root));
+            ids[i] = Some(id);
+        }
+        let added = new.len();
+        let existing = self.rows.len() - added;
+        if added > 0 {
+            let receipt = Receipt {
+                id: 0,
+                created: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| ERR)?
+                    .as_secs() as i64,
+                source: self.source.clone(),
+                added,
+                existing,
+                skipped: self.skipped,
+                in_trash: false,
+            };
+            history::record(&tx, &receipt, &self.fingerprint, &new).map_err(|_| ERR)?;
         }
         tx.commit().map_err(|_| ERR)?;
-        Ok((added, self.rows.len() - added))
+        Ok((added, existing))
     }
+}
+// Only for new UUIDs and the topologically validated tree, with sync off.
+// Reused statements avoid reading back every task twice on large transfers.
+fn insert_local(
+    tx: &rusqlite::Connection,
+    d: CardDraft,
+    labels: &Labels,
+) -> super::StoreResult<String> {
+    use rusqlite::params;
+    let id = uuid::Uuid::new_v4().to_string();
+    tx.prepare_cached(
+        "INSERT INTO tasks(id,title,body_md,done,deadline_utc,parent_id) VALUES(?,?,?,?,?,?)",
+    )?
+    .execute(params![
+        id,
+        d.title.as_str(),
+        d.body_md,
+        d.done,
+        d.deadline_utc,
+        d.parent_id
+    ])?;
+    if d.parent_id.is_some() {
+        tx.prepare_cached("INSERT INTO local_subtask_before_sync(task_id) VALUES(?)")?
+            .execute([&id])?;
+    }
+    if let Some(span) = d.block {
+        tx.prepare_cached("INSERT INTO time_blocks(id,task_id,start_utc,end_utc) VALUES(?,?,?,?)")?
+            .execute(params![
+                uuid::Uuid::new_v4().to_string(),
+                id,
+                span.start_utc(),
+                span.end_utc()
+            ])?;
+    }
+    if !labels.project.is_empty() || !labels.tags.is_empty() {
+        labels.write(tx, &id)?;
+    }
+    Ok(id)
 }
 
 pub fn is_transfer(text: &str) -> bool {
-    let s = text.to_lowercase();
-    s.contains("задач")
-        && ["перенес", "перенос", "импортир", "перетащ", "скопир"]
-            .iter()
-            .any(|v| s.contains(v))
-        && !["не перен", "не импорт", "как ", "?", "только ", "не скопир"]
-            .iter()
-            .any(|v| s.contains(v))
+    let s = text.to_lowercase().replace('ё', "е");
+    let has = |parts: &[&str]| parts.iter().any(|v| s.contains(v));
+    if !has(&["задач", "дела", "задачу"])
+        || !has(&[
+            "перенес",
+            "перенос",
+            "импортир",
+            "импорт ",
+            "перетащ",
+            "скопир",
+            "загрузи",
+            "добавь",
+            "перетащи",
+        ])
+    {
+        return false;
+    }
+    if has(&[
+        "не перен",
+        "не импорт",
+        "как ",
+        "?",
+        "только ",
+        "не скопир",
+        "не добав",
+        "не загру",
+        "не надо",
+        "не нужно",
+        "не хочу",
+        "не стоит",
+        "не меняй",
+        "не трогай",
+        "часть ",
+        "кроме ",
+        "на завтра",
+        "на сегодня",
+        "на послезавтра",
+        "на следующ",
+        "в календар",
+        "проект ",
+        "в понедельник",
+        "на понедельник",
+    ]) {
+        return false;
+    }
+    has(&[
+        "импорт",
+        "сюда",
+        "из базы",
+        "из этой базы",
+        "из бд",
+        "из файла",
+        "из этого файла",
+        "из архива",
+        "из таблиц",
+        "в приложение",
+        "в dayvector",
+        "в дейвектор",
+        "из sqlite",
+        "из json",
+        "в планировщик",
+        "в этот планировщик",
+    ])
 }
 #[cfg(test)]
 mod tests {

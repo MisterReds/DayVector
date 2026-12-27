@@ -144,3 +144,10 @@ pub fn export_json(mut out: impl Write, tables: &[&Table], wal: bool, stop: &Ato
     out.flush().map_err(|_| SAVE)?;
     Ok(total)
 }
+
+impl Table {
+    /// Foreign keys in a multi-file ZIP are meaningful only within one snapshot.
+    pub(crate) fn same_database(&self, other:&Self)->bool {
+        std::sync::Arc::ptr_eq(&self.db,&other.db)
+    }
+}

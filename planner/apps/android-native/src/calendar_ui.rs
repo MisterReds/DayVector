@@ -121,14 +121,16 @@ impl Ui {
         let col = view(env, a, root, "month_tasks")?;
         let mut empty = true;
         let labels = store.labels()?;
-        for b in blocks.iter().filter(|b| {
+        let selected_blocks=blocks.iter().filter(|b| {
             b.span.start_utc() < selected.end_utc() && b.span.end_utc() > selected.start_utc()
-        }) {
+        }).collect::<Vec<_>>();
+        let (first,size)=self.page_controls(env,a,&col,selected_blocks.len(),24)?;
+        for b in selected_blocks.into_iter().skip(first).take(size) {
             if let Some(t) = tasks.get(&b.task_id) {
                 empty = false;
                 let project = labels.get(&t.id).map_or("", |l| l.project.as_str());
                 env.with_local_frame(32, |env| {
-                    self.agenda(env, a, &col, t, Some(b), project, time::now())
+                    self.agenda(env, a, &col, t.into(), Some(b), project, time::now(),None)
                 })?;
             }
         }

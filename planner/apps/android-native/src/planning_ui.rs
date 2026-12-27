@@ -305,11 +305,10 @@ impl Ui {
                 &format!(" {}", time::local(d.start_utc())?.tm_year + 1900),
                 "",
             );
-            let suffix = if hits.is_empty() {
-                "  ·  Свободно"
-            } else {
-                ""
-            };
+            let deadlines=store.deadlines(d)?.len();
+            let mut suffix=if hits.is_empty() && deadlines==0{"  ·  Свободно".to_owned()}else{String::new()};
+            if hits.len()>8{suffix.push_str(&format!(" · блоков {}",hits.len()));}
+            if deadlines>0{suffix.push_str(&format!(" · сроков {deadlines}"));}
             let caption = format!(
                 "{}{short}{suffix}",
                 if actual == d {
@@ -334,7 +333,7 @@ impl Ui {
                     0xff475569u32 as i32
                 },
             )?;
-            for b in hits {
+            for b in hits.into_iter().take(8) {
                 let t = &tasks[&b.task_id];
                 let start = time::clock(b.span.start_utc().max(d.start_utc()))?;
                 let duration = (b.span.end_utc().min(d.end_utc())
@@ -409,7 +408,8 @@ impl Ui {
                 "Выбери проект или тег. В результатах видны и завершённые задачи."
             },
         )?;
-        for ((tag, _), name) in options {
+        let (first,size)=self.page_controls(env,a,&col,options.len(),48)?;
+        for ((tag, _), name) in options.into_iter().skip(first).take(size) {
             let (caption, color) = if tag {
                 (format!("●  #{name}"), tag_color(&name))
             } else {

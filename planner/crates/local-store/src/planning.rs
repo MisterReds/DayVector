@@ -257,3 +257,75 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 }
+
+impl Store {
+    /// Return open, visible deadlines in the requested local-day range.
+    pub fn deadlines(&self, span: TimeSpan) -> StoreResult<Vec<(String, i64)>> {
+        let mut q=self.0.prepare("SELECT id,deadline_utc FROM tasks WHERE NOT done AND deadline_utc>=? AND deadline_utc<? AND id NOT IN hidden_tasks ORDER BY deadline_utc,rowid")?;
+        let rows = q.query_map(params![span.start_utc(), span.end_utc()], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+impl Store {
+    pub fn task_deadlines(&self) -> StoreResult<HashMap<String, i64>> {
+        let mut q = self
+            .0
+            .prepare("SELECT id,deadline_utc FROM tasks WHERE deadline_utc IS NOT NULL")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// Read only what the first screen can show. Long descriptions, tags and
+/// off-screen checklists must not determine the cost of opening a small day.
+#[derive(Debug)]
+pub struct AgendaLine {
+    pub title: String,
+    pub done: bool,
+    pub deadline: Option<i64>,
+    pub project: String,
+    pub checked: usize,
+    pub total: usize,
+}
+impl Store {
+    pub fn agenda_line(&self, id: &str) -> StoreResult<Option<AgendaLine>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.0.prepare_cached("SELECT t.title,t.done,t.deadline_utc,COALESCE(l.project,''),
+                (SELECT COUNT(*) FROM checklist_items WHERE task_id=t.id AND done),
+                (SELECT COUNT(*) FROM checklist_items WHERE task_id=t.id)
+            FROM tasks t LEFT JOIN task_labels l ON t.id=l.task_id WHERE t.id=?1 AND t.id NOT IN hidden_tasks")?
+            .query_row([id], |r| Ok(AgendaLine {
+                title:r.get(0)?,done:r.get(1)?,deadline:r.get(2)?,project:r.get(3)?,checked:r.get(4)?,total:r.get(5)?,
+            })).optional()?)
+    }
+    pub fn done_in_window(&self, day: TimeSpan) -> StoreResult<usize> {
+        Ok(self.0.query_row(
+            "SELECT COUNT(DISTINCT b.task_id) FROM time_blocks b JOIN tasks t ON b.task_id=t.id
+            WHERE b.start_utc<?2 AND b.end_utc>?1 AND t.done=1 AND t.id NOT IN hidden_tasks",
+            params![day.start_utc(), day.end_utc()],
+            |r| r.get(0),
+        )?)
+    }
+    /// Count all missed deadlines, but don't duplicate scheduled rows in the
+    /// preview. The full list behind the count still includes those tasks.
+    pub fn missed_summary(
+        &self,
+        now: i64,
+        day: TimeSpan,
+    ) -> StoreResult<(usize, Vec<(String, i64)>)> {
+        let n=self.0.query_row("SELECT COUNT(*) FROM tasks t WHERE t.done=0 AND t.deadline_utc<?1 AND t.id NOT IN hidden_tasks",[now],|r|r.get::<_,usize>(0))?;
+        if n == 0 {
+            return Ok((n, vec![]));
+        }
+        let mut q=self.0.prepare("SELECT t.id,t.deadline_utc FROM tasks t
+            WHERE t.done=0 AND t.deadline_utc<?1 AND t.id NOT IN hidden_tasks
+            AND NOT EXISTS(SELECT 1 FROM time_blocks b WHERE b.task_id=t.id AND b.start_utc<?3 AND b.end_utc>?2)
+            ORDER BY t.deadline_utc DESC,t.rowid DESC LIMIT 4")?;
+        let rows = q.query_map(params![now, day.start_utc(), day.end_utc()], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok((n, rows.collect::<rusqlite::Result<_>>()?))
+    }
+}

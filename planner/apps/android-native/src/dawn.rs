@@ -1,6 +1,47 @@
 use super::*;
 use planner_domain::{Task, TimeBlock};
 
+pub(super) struct Row<'a> {
+    id: &'a str,
+    title: &'a str,
+    done: bool,
+}
+
+impl<'a> From<&'a Task> for Row<'a> {
+    fn from(t: &'a Task) -> Self {
+        Self {
+            id: &t.id,
+            title: &t.title,
+            done: t.done,
+        }
+    }
+}
+
+impl<'a> From<(&'a String, &'a planner_local_store::AgendaLine)> for Row<'a> {
+    fn from((id, line): (&'a String, &'a planner_local_store::AgendaLine)) -> Self {
+        Self {
+            id,
+            title: &line.title,
+            done: line.done,
+        }
+    }
+}
+
+pub(super) fn loose_deadlines(
+    store: &Store,
+    day: TimeSpan,
+    now: i64,
+    blocks: &[TimeBlock],
+) -> Result<Vec<(String, i64)>> {
+    let planned: std::collections::HashSet<_> = blocks.iter().map(|b| b.task_id.as_str()).collect();
+    let current = day.start_utc() <= now && now < day.end_utc();
+    Ok(store
+        .deadlines(day)?
+        .into_iter()
+        .filter(|(id, at)| !planned.contains(id.as_str()) && (!current || *at >= now))
+        .collect())
+}
+
 pub(super) fn hide_keyboard(env: &mut JNIEnv<'_>, a: &JObject<'_>) -> Result<()> {
     let target = env
         .call_method(a, "getCurrentFocus", "()Landroid/view/View;", &[])?
@@ -150,16 +191,17 @@ impl Ui {
         env: &mut JNIEnv<'_>,
         a: &JObject<'_>,
         parent: &JObject<'_>,
-        t: &Task,
+        t: Row<'_>,
         block: Option<&TimeBlock>,
         info: &str,
         now: i64,
+        labels: Option<&planner_local_store::Labels>,
     ) -> Result<()> {
         let active =
             block.is_some_and(|b| !t.done && b.span.start_utc() <= now && now < b.span.end_utc());
         let root = inflate(env, a, if active { "current" } else { "agenda" })?;
         let open = view(env, a, &root, "row_open")?;
-        button_text(env, &open, &t.title)?;
+        button_text(env, &open, t.title)?;
         if t.done {
             let flags = env.call_method(&open, "getPaintFlags", "()I", &[])?.i()?;
             int(env, &open, "setPaintFlags", flags | 16)?;
@@ -194,6 +236,12 @@ impl Ui {
         let note = view(env, a, &root, "row_info")?;
         visible(env, &note, !info.is_empty())?;
         set_text(env, &note, info)?;
+        if let Some(labels) = labels {
+            let host = env
+                .call_method(&note, "getParent", "()Landroid/view/ViewParent;", &[])?
+                .l()?;
+            Self::badges(env, a, &host, labels)?;
+        }
         let tick = view(env, a, &root, "row_tick")?;
         let id = resource(
             env,
@@ -235,12 +283,86 @@ impl Ui {
         )?;
         self.clicks.push(Click {
             button: env.new_global_ref(tick)?,
-            action: Action::Complete(t.id.clone(), !t.done),
+            action: Action::Complete(t.id.to_owned(), !t.done),
         });
         self.clicks.push(Click {
             button: env.new_global_ref(open)?,
-            action: Action::Push(Page::Card(Some(t.id.clone()))),
+            action: Action::Push(Page::Card(Some(t.id.to_owned()))),
         });
         add(env, parent, &root)
+    }
+}
+
+impl Ui {
+    pub(super) fn free_interval(
+        &mut self,
+        env: &mut JNIEnv,
+        a: &JObject,
+        root: &JObject,
+        store: &Store,
+        day: TimeSpan,
+        now: i64,
+        blocks: &[TimeBlock],
+    ) -> Result<()> {
+        if now >= day.end_utc() || store.draft("new")?.is_some() {
+            return Ok(());
+        }
+        let day_text = time::format(day.start_utc())?;
+        let at = |clock: &str| {
+            time::parse(&format!("{} {clock}", &day_text[..10]))
+                .ok()
+                .flatten()
+        };
+        let (Some(from), Some(to)) = (at("08:00"), at("21:00")) else {
+            return Ok(());
+        };
+        let occupied = blocks
+            .iter()
+            .map(|b| (b.span.start_utc(), b.span.end_utc()));
+        let Some(start) = crate::timeline::next_gap(from, to, now, occupied) else {
+            return Ok(());
+        };
+        let el = view(env, a, root, "day_gap")?;
+        let label = format!(
+            "＋  Занять {}–{}",
+            time::clock(start)?,
+            time::clock(start + 1800)?
+        );
+        button_text(env, &el, &label)?;
+        visible(env, &el, true)?;
+        self.bind(env, a, root, "day_gap", Action::Gap(start))
+    }
+    pub(super) fn page_controls(
+        &mut self,
+        env: &mut JNIEnv,
+        a: &JObject,
+        all: &JObject,
+        n: usize,
+        size: usize,
+    ) -> Result<(usize, usize)> {
+        let start = self.list_offset.min(n.saturating_sub(1) / size * size);
+        self.list_offset = start;
+        if n > size {
+            let end = (start + size).min(n);
+            let text = new_view(env, a, "android/widget/TextView")?;
+            set_text(env, &text, &format!("{}–{end} из {n}", start + 1))?;
+            add(env, all, &text)?;
+            for (title, at) in [
+                ("‹  Предыдущие", start.saturating_sub(size)),
+                ("Следующие  ›", end),
+            ] {
+                if at == start || at >= n {
+                    continue;
+                }
+                let button = inflate(env, a, "chat_model")?;
+                button_text(env, &button, title)?;
+                add(env, all, &button)?;
+                self.clicks.push(Click {
+                    button: env.new_global_ref(button)?,
+                    action: Action::ListOffset(at),
+                });
+            }
+        }
+        Ok((start, size))
     }
 }

@@ -37,7 +37,7 @@
                 android:orientation="horizontal">
                 <ToggleButton
                     android:id="@+id/row_tick" style="@style/DawnButton"
-                    android:layout_width="46dp"
+                    android:layout_width="48dp"
                     android:layout_height="wrap_content"
                     android:textOn=""
                     android:textOff=""
