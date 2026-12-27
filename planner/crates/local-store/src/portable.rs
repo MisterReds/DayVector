@@ -1,4 +1,6 @@
 //! Portable local snapshots: no database image, permissions, network state or drafts.
+#[path="vault.rs"]
+pub(crate) mod vault;
 use crate::{Store, StoreResult};
 use planner_domain::{TimeSpan, Title};
 use planner_mod_contract::{Manifest, HOST_API};
@@ -17,7 +19,9 @@ use uuid::Uuid;
 
 pub const PORTABLE_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_TASKS: usize = 10_000;
+const VAULT_TASKS:usize=50_000;
 const MAX_ROWS: usize = 50_000;
+const VAULT_ROWS:usize=200_000;
 const MAX_MODS: usize = 32;
 const TOO_LARGE: &str = "Превышен лимит переносимого файла.";
 const BAD: &str = "Некорректный архив DayVector.";
@@ -34,17 +38,17 @@ struct Envelope<T> {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Data {
-    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_TASKS>")]
+    #[serde(deserialize_with = "bounded_vec::<_, _, VAULT_TASKS>")]
     tasks: Vec<Card>,
-    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_ROWS>")]
+    #[serde(deserialize_with = "bounded_vec::<_, _, VAULT_ROWS>")]
     blocks: Vec<Block>,
-    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_ROWS>")]
+    #[serde(deserialize_with = "bounded_vec::<_, _, VAULT_ROWS>")]
     checklist: Vec<Check>,
     #[serde(deserialize_with = "bounded_vec::<_, _, MAX_MODS>")]
     manifests: Vec<String>,
-    #[serde(deserialize_with = "bounded_vec::<_, _, MAX_ROWS>")]
+    #[serde(deserialize_with = "bounded_vec::<_, _, VAULT_ROWS>")]
     values: Vec<Field>,
-    #[serde(default, skip_serializing_if="Vec::is_empty",deserialize_with="bounded_vec::<_, _, MAX_TASKS>")]
+    #[serde(default, skip_serializing_if="Vec::is_empty",deserialize_with="bounded_vec::<_, _, VAULT_TASKS>")]
     knowledge: Vec<Note>,
 }
 
@@ -188,11 +192,12 @@ fn instant(t: i64) -> bool {
 }
 
 impl Data {
-    fn validate(&self) -> StoreResult<()> {
-        if self.tasks.len() > MAX_TASKS
+    fn validate(&self) -> StoreResult<()> {self.validate_with(MAX_TASKS,MAX_ROWS)}
+    fn validate_with(&self,task_limit:usize,row_limit:usize)->StoreResult<()>{
+        if self.tasks.len() > task_limit
             || self.manifests.len() > MAX_MODS
             || self.tasks.len() + self.blocks.len() + self.checklist.len() + self.values.len()
-                > MAX_ROWS
+                > row_limit
         {
             return Err(TOO_LARGE.into());
         }
@@ -383,7 +388,7 @@ fn rows<T: Serialize>(
         *budget = budget
             .checked_sub(serde_json::to_vec(&row)?.len())
             .ok_or(TOO_LARGE)?;
-        if items.len() >= MAX_ROWS {
+        if items.len() >= VAULT_ROWS {
             return Err(TOO_LARGE.into());
         }
         items.push(row);
@@ -395,7 +400,12 @@ impl Store {
     /// Transactional snapshot of the visible local projection, not a sync journal.
     pub fn export_portable(&self) -> StoreResult<Vec<u8>> {
         let tx = self.0.unchecked_transaction()?;
-        let mut remaining = PORTABLE_LIMIT;
+        let data=read_data(&tx,PORTABLE_LIMIT)?;
+        tx.commit()?;
+        encode(&data)
+    }
+}
+fn read_data(tx:&Connection,mut remaining:usize)->StoreResult<Data>{
         let data=Data{
             knowledge: rows(&tx,"SELECT id,kind,title,body,archived FROM knowledge ORDER BY rowid",&mut remaining,|r|Ok(Note{
                 id:r.get(0)?,content:crate::EntryText{kind:r.get(1)?,title:r.get(2)?,body:r.get(3)?},archived:r.get(4)?
@@ -406,10 +416,9 @@ impl Store {
             manifests: rows(&tx,"SELECT CAST(manifest AS TEXT) FROM local_mods WHERE id IN (SELECT mod_id FROM local_mod_values) ORDER BY id",&mut remaining,|r|r.get(0))?,
             values: rows(&tx,"SELECT task_id,mod_id,field_key,value_json FROM local_mod_values ORDER BY task_id,mod_id,field_key",&mut remaining,|r|Ok(Field{task_id:r.get(0)?,mod_id:r.get(1)?,field_key:r.get(2)?,value_json:r.get(3)?}))?,
         };
-        tx.commit()?;
-        encode(&data)
-    }
-
+        Ok(data)
+}
+impl Store {
     /// Read an already migrated store without opening it for writes or creating files.
     /// For trusted app-private paths only, never paths supplied by another app.
     pub fn export_existing_portable(path: &std::path::Path) -> StoreResult<Vec<u8>> {
@@ -423,6 +432,12 @@ impl Store {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        restore_data(&tx,&preview.data)?;
+        tx.commit()?;
+        Ok(preview.counts())
+    }
+}
+fn is_fresh(tx:&Connection)->StoreResult<bool> {
         let fresh: bool = tx.query_row(
             "SELECT generation IS NULL AND cursor IS NULL
             AND NOT EXISTS(SELECT 1 FROM tasks)
@@ -443,10 +458,12 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        if !fresh {
+        Ok(fresh)
+}
+fn restore_data(tx:&Connection,data:&Data)->StoreResult<()> {
+        if !is_fresh(tx)? {
             return Err("Импорт доступен только в пустую локальную базу без синхронизации.".into());
         }
-        let data = &preview.data;
         // Preserve SQLite presentation order even if a child precedes its parent.
         tx.pragma_update(None, "defer_foreign_keys", true)?;
         for n in &data.knowledge {
@@ -485,7 +502,5 @@ impl Store {
                 params![v.task_id, v.mod_id, v.field_key, v.value_json],
             )?;
         }
-        tx.commit()?;
-        Ok(preview.counts())
-    }
+        Ok(())
 }

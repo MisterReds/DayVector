@@ -1,0 +1,63 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/PlannerPage">
+    <ToggleButton android:id="@+id/vault_back" style="@style/PlannerTabButton"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:paddingHorizontal="8dp" android:minHeight="48dp" android:textAllCaps="false"
+        android:textOn="‹  Назад" android:textOff="‹  Назад"/>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:paddingBottom="24dp">
+            <TextView android:id="@+id/vault_title" style="@style/PlannerTitle" android:layout_marginTop="8dp" android:textSize="27sp"/>
+            <TextView android:id="@+id/vault_description" style="@style/PlannerBody"
+                android:layout_marginTop="8dp" android:lineSpacingExtra="2dp"/>
+            <TextView android:id="@+id/vault_status" style="@style/PlannerBody"
+                android:layout_marginVertical="12dp" android:padding="14dp" android:background="@drawable/mist"
+                android:textColor="#075853" android:accessibilityLiveRegion="polite" android:visibility="gone"/>
+            <LinearLayout android:id="@+id/vault_home" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
+                <TextView style="@style/PlannerSection" android:text="Резервная копия"/>
+                <TextView style="@style/PlannerBody" android:text="Для нового телефона или чистой установки. Включает задачи, заметки, напоминания, корзину и черновики." android:layout_marginVertical="6dp"/>
+                <ToggleButton android:id="@+id/vault_backup" style="@style/PlannerPrimaryButton"
+                    android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp"
+                    android:textAllCaps="false" android:textOn="Создать копию" android:textOff="Создать копию"/>
+                <ToggleButton android:id="@+id/vault_restore" style="@style/SettingsRow"
+                    android:textOn="Открыть копию" android:textOff="Открыть копию"/>
+                <TextView style="@style/PlannerSection" android:text="Обмен изменениями"/>
+                <TextView style="@style/PlannerBody" android:text="Сохрани файл на одном устройстве и открой на другом. Если одно дело правили на обоих, выбери нужную версию." android:layout_marginVertical="6dp"/>
+                <ToggleButton android:id="@+id/vault_share" style="@style/SettingsRow"
+                    android:textOn="Передать изменения" android:textOff="Передать изменения"/>
+                <ToggleButton android:id="@+id/vault_merge" style="@style/SettingsRow"
+                    android:textOn="Принять изменения" android:textOff="Принять изменения"/>
+                <TextView style="@style/PlannerBody" android:text="Обмен по запросу. Копии и обмен не включают чаты, учётные данные и права доступа." android:layout_marginTop="12dp" android:textSize="14sp"/>
+            </LinearLayout>
+            <LinearLayout android:id="@+id/vault_input" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" android:visibility="gone">
+                <TextView style="@style/PlannerSection" android:text="Пароль файла" android:labelFor="@+id/vault_password"/>
+                <EditText android:id="@id/vault_password" style="@style/DawnEdit"
+                    android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/mist"
+                    android:layout_marginVertical="6dp" android:inputType="textPassword" android:maxLength="256"
+                    android:paddingHorizontal="14dp" android:minHeight="54dp" android:hint="Не менее 12 символов"
+                    android:saveEnabled="false" android:singleLine="true" android:importantForAutofill="no"/>
+                <EditText android:id="@+id/vault_again" style="@style/DawnEdit"
+                    android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/mist"
+                    android:layout_marginVertical="6dp" android:inputType="textPassword" android:maxLength="256"
+                    android:paddingHorizontal="14dp" android:minHeight="54dp" android:hint="Повтори пароль"
+                    android:saveEnabled="false" android:singleLine="true" android:importantForAutofill="no"/>
+                <TextView style="@style/PlannerBody" android:text="DayVector не запоминает пароль. Без него открыть файл не получится." android:layout_marginVertical="8dp"/>
+                <TextView android:id="@+id/vault_error" style="@style/PlannerBody" android:textColor="@color/planner_overdue" android:accessibilityLiveRegion="polite"/>
+            </LinearLayout>
+            <ProgressBar android:id="@+id/vault_busy" android:layout_width="36dp" android:layout_height="36dp"
+                android:layout_gravity="center_horizontal" android:layout_marginTop="20dp" android:visibility="gone"/>
+            <TextView android:id="@+id/vault_review" style="@style/PlannerBody" android:visibility="gone"
+                android:textColor="@color/planner_text" android:layout_marginVertical="12dp" android:lineSpacingExtra="3dp"/>
+            <ToggleButton android:id="@+id/vault_local" style="@style/SettingsRow" android:visibility="gone"
+                android:textOn="Оставить версию телефона" android:textOff="Оставить версию телефона"/>
+            <ToggleButton android:id="@+id/vault_incoming" style="@style/SettingsRow" android:visibility="gone"
+                android:textOn="Выбрать версию файла" android:textOff="Выбрать версию файла"/>
+            <ToggleButton android:id="@+id/vault_continue" style="@style/PlannerPrimaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:textAllCaps="false" android:visibility="gone" />
+            <ToggleButton android:id="@+id/vault_cancel" style="@style/SettingsRow" android:visibility="gone"
+                android:textOn="Отмена" android:textOff="Отмена"/>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

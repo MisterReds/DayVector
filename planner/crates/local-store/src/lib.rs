@@ -1,3 +1,6 @@
+mod vault_crypto;
+pub use vault_crypto::VAULT_LIMIT;
+pub use portable::vault::{VaultPreview,VaultReport,Conflict};
 pub mod task_import;
 pub mod reminders;
 pub mod sqlite_preview;
@@ -51,7 +54,7 @@ impl Store {
         ];
         let Some(pending) = MIGRATIONS
             .get(version.min(5) as usize..)
-            .filter(|_| version <= 20)
+            .filter(|_| version <= 21)
         else {
             return Err(format!("Неподдерживаемая версия базы данных ({version}).").into());
         };
@@ -103,6 +106,7 @@ impl Store {
         }
         if version < 19 { tx.execute_batch(include_str!("migration_019_knowledge.sql"))?; }
         if version < 20 { tx.execute_batch(include_str!("migration_020_reminders.sql"))?; }
+        if version < 21 { tx.execute_batch(include_str!("migration_021_exchange.sql"))?; }
         tx.commit()?;
         reminders::observe(&db);
         Ok(Self(db))

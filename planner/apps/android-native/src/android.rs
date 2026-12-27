@@ -1,3 +1,5 @@
+#[path = "vault_file.rs"]
+mod vault_file;
 #[path = "alarms.rs"]
 mod alarms;
 #[path = "background.rs"]

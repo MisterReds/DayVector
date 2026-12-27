@@ -21,8 +21,9 @@
             <TextView style="@style/PlannerBody" android:text="Включи напоминание в карточке задачи. При ограничениях Android уведомление может прийти позже."/>
             <TextView style="@style/PlannerSection" android:text="Данные"/>
             <ToggleButton android:id="@+id/open_chat" style="@style/SettingsRow" android:textOn="Ассистент · ChatGPT" android:textOff="Ассистент · ChatGPT"/>
-            <ToggleButton android:id="@+id/sync_settings" style="@style/SettingsRow" android:textOn="Синхронизация" android:textOff="Синхронизация"/>
-            <ToggleButton android:id="@+id/data_transfer" style="@style/SettingsRow" android:textOn="Перенос данных" android:textOff="Перенос данных"/>
+            <ToggleButton android:id="@+id/open_vault" style="@style/SettingsRow" android:textOn="Копии и обмен · Google Диск" android:textOff="Копии и обмен · Google Диск"/>
+            <ToggleButton android:id="@+id/sync_settings" style="@style/SettingsRow" android:textOn="Домашний сервер" android:textOff="Домашний сервер"/>
+            <ToggleButton android:id="@+id/data_transfer" style="@style/SettingsRow" android:textOn="Перенос JSON и TXT" android:textOff="Перенос JSON и TXT"/>
             <TextView style="@style/PlannerBody" android:text="Сохрани копию задач и базы знаний или восстанови их из файла без подключения к серверу."/>
             <TextView style="@style/PlannerSection" android:text="Расширения"/>
             <ToggleButton android:id="@+id/open_mods" style="@style/SettingsRow" android:textOn="Моды" android:textOff="Моды"/>

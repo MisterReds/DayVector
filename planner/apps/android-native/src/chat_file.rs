@@ -50,7 +50,7 @@ pub fn is_chat(env: &mut JNIEnv, a: &JObject) -> Result<bool> {
     let name: String = env.get_string(&name)?.into();
     Ok(name.ends_with(".ChatFile"))
 }
-fn name(env: &mut JNIEnv, resolver: &JObject, uri: &JObject) -> Result<String> {
+pub(super) fn name(env: &mut JNIEnv, resolver: &JObject, uri: &JObject) -> Result<String> {
     let null = JObject::null();
     let args = [
         JValue::Object(uri),
@@ -141,6 +141,10 @@ extern "system" fn on_activity_result(
     result: jni::sys::jint,
     data: JObject,
 ) {
+    if request==super::vault_file::REQUEST{
+        super::vault_file::received(&mut env,&activity,result,&data);
+        return
+    }
     if request != PICK_DOCUMENT {
         return;
     }

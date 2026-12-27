@@ -1,3 +1,5 @@
+#[path="vault_ui.rs"]
+mod vault_ui;
 #[path = "chat_ui.rs"]
 mod chat_ui;
 #[path = "knowledge_ui.rs"]
@@ -89,6 +91,7 @@ pub enum Page {
     Copy(String),
     Mods,
     Transfer,
+    Vault,
     Sync,
     Conflicts,
     Card(Option<String>),
@@ -127,6 +130,7 @@ enum Action {
     UpdateMod(String),
     PreviewModRollback(String, String, String),
     RollbackMod(String, String),
+    Vault(vault_ui::Cmd),
     Transfer(portable_ui::TransferAction),
     SaveSync,
     StartSync,
@@ -203,6 +207,7 @@ pub struct Ui {
     mod_banner: String,
     mod_choices: Vec<(Permission, GlobalRef)>,
     mod_message: Option<GlobalRef>,
+    vault: vault_ui::Screen,
     transfer: portable_ui::Transfer,
     private_dir: PathBuf,
     sync_controls: Option<sync_ui::Controls>,
@@ -415,6 +420,7 @@ impl Ui {
             mod_rollback: (page == Page::Mods).then(|| self.mod_rollback.clone()).flatten(),
             mod_banner: self.mod_banner.clone(),
             private_dir: self.private_dir.clone(),
+            vault: if page==Page::Vault {self.vault.clone()} else {Default::default()},
             transfer: self.transfer.clone(),
             sync_status: self.sync_status.clone(),
             conflict_notice: self.conflict_notice.clone(),
@@ -435,6 +441,7 @@ impl Ui {
             Page::Drafts | Page::Trash => "collection",
             Page::Settings => "settings",
             Page::Mods => "mods",
+            Page::Vault => "vault",
             Page::Transfer => "transfer",
             Page::Sync => "sync",
             Page::Conflicts => "conflicts",
@@ -442,7 +449,9 @@ impl Ui {
         let root = inflate(env, a, layout)?;
         let quick=matches!(page,Page::Card(None)) && !matches!(self.page,Page::Drafts)
             && store.draft("new")?.is_none();
-        if page==Page::Chat {
+        if page==Page::Vault {
+            next.build_vault(env,a,&root)?;
+        } else if page==Page::Chat {
             next.chat.day = match self.page { Page::Day(at) => Some(at), _ => None };
             next.build_chat(env,a,&root,store)?;
         } else if let Page::Note(ref id)=page {
@@ -517,6 +526,7 @@ impl Ui {
             } else if matches!(page, Page::Drafts | Page::Trash) {
                 next.editor_lists(env,a,&root,store,page==Page::Trash)?;
             } else if page == Page::Settings {
+                next.bind(env,a,&root,"open_vault",Action::Push(Page::Vault))?;
                 next.bind(env,a,&root,"notify_access",Action::AlertAccess)?;
                 next.permission_button = Some(named_ref(env,a,&root,"notify_access")?);
                 next.permission_label(env,a)?;
@@ -762,7 +772,7 @@ impl Ui {
         // Do not steal autofocus to the first field and open IME on navigation.
         set_bool(env, &root, "setFocusableInTouchMode", true)?;
         env.call_method(&root, "requestFocus", "()Z", &[])?;
-        if self.page==Page::Chat || self.card.is_some() || self.note.is_some() || matches!(self.page, Page::Notes(_,_) | Page::Search(_) | Page::Inbox) { dawn::hide_keyboard(env,a)?; }
+        if self.page==Page::Vault || self.page==Page::Chat || self.card.is_some() || self.note.is_some() || matches!(self.page, Page::Notes(_,_) | Page::Search(_) | Page::Inbox) { dawn::hide_keyboard(env,a)?; }
         if quick {dawn::overlay(env,a,&root)?;}else{set_content(env,a,&root)?;}
         *self = next;
         Ok(())
@@ -1074,6 +1084,7 @@ impl Ui {
             }
         }
         if let Some(note)=self.note.as_mut(){ note.checkpoint(env,store,false)?; }
+        self.poll_vault(env,a,store)?;
         self.poll_chat(env,a,store)?;
         self.poll_sync(env, a, store)?;
         self.poll_transfer(env, a, store)?;
@@ -1323,6 +1334,7 @@ impl Ui {
                     };
                     self.picker = Some(picker::Picker::show(env, a, *field, target.clone())?);
                 }
+                Action::Vault(cmd)=>self.vault_cmd(env,a,store,*cmd)?,
                 Action::Transfer(action) => self.transfer_action(env, a, store, *action)?,
                 Action::SaveSync => self.save_sync_settings(env, store)?,
                 Action::StartSync => self.sync_now(env, store)?,
