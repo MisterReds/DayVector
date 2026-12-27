@@ -176,6 +176,7 @@ enum Outcome {
     Report(usize, String),
 }
 struct Job {
+    finished: Arc<std::sync::OnceLock<bool>>,
     proposal:Arc<std::sync::OnceLock<R<Option<Memo>>>>,
     rx: Receiver<R<Outcome>>,
     deltas: Receiver<Update>,
@@ -215,6 +216,26 @@ pub(super) struct Assistant {
     restored: bool,
     orders: Vec<assignments::Card>,
     report: String,
+}
+impl Assistant {
+    pub(super) fn day_label(&self) -> Option<&'static str> {
+        use Command::*;
+        let Some(job)=&self.job else {
+            return self.proposal.as_ref().map(|_|"Ассистент · проверить план");
+        };
+        let writing=match job.command {
+            Send|Analyze|Resume(_)=>false,
+            Import|CommitImport|Overview|Estimate|ExportJson|ExportTxt|SaveText|LastJson=>true,
+            _=>return None,
+        };
+        Some(match (job.finished.get(),writing) {
+            (Some(false),_)=>"Ассистент · открыть сообщение об ошибке",
+            (Some(true),true)=>"Файл · открыть результат",
+            (Some(true),false)=>"Ассистент · ответ готов",
+            (None,true)=>"Ассистент · работа с файлом…",
+            (None,false)=>"Ассистент · готовлю ответ…",
+        })
+    }
 }
 const LAST: &str = "last-json.sealed";
 fn attach_json(
@@ -538,6 +559,8 @@ impl Assistant {
         let targets=Draft{items:if cmd==Command::Send{self.draft.items.clone()}else{Vec::new()},..Default::default()};
         let proposal=Arc::new(std::sync::OnceLock::new());
         let resolved=proposal.clone();
+        let finished=Arc::new(std::sync::OnceLock::new());
+        let report=finished.clone();
         let archive = if matches!(cmd, Command::Send | Command::Analyze | Command::Resume(_)) {
             self.history.clone()
         } else {
@@ -801,10 +824,12 @@ impl Assistant {
                     }
                     ticket.complete(result.is_ok());
                 }
+                let _=report.set(result.is_ok());
                 let _ = tx.send(result);
             })
             .map_err(|_| "Не удалось запустить запрос.")?;
         self.job = Some(Rc::new(Job {
+            finished,
             proposal,
             rx,
             deltas,
@@ -1605,6 +1630,13 @@ impl Ui {
         )?;
         v.panel = panel;
         v.render(env, a, s)
+    }
+    pub(super) fn open_assignment(&mut self,env:&mut JNIEnv,a:&JObject,store:&Store)->Result<()> {
+        self.push_page(env,a,store,Page::Chat)?;
+        if self.chat.proposal.is_some() && self.chat.job.is_none() {
+            self.panel(env,a,store,Panel::Review)?;
+        }
+        Ok(())
     }
     pub(super) fn chat_command(
         &mut self,

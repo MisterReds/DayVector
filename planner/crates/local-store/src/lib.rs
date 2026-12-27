@@ -4,6 +4,8 @@ pub use portable::vault::{VaultPreview, VaultReport, Conflict};
 pub use portable::vault::folder::{FolderCatalog, FolderMark, FolderPlan, FolderWrite};
 pub mod task_import;
 pub mod reminders;
+mod today;
+pub use today::DayItem;
 pub mod sqlite_preview;
 mod assistant;
 mod plan_log;

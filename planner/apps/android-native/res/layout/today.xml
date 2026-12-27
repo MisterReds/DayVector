@@ -122,6 +122,13 @@
                     android:progressTint="#047467"
                     android:progressBackgroundTint="#DFE5E4"
                     android:max="100" />
+                <ToggleButton android:id="@+id/day_focus" style="@style/SettingsRow"
+                    android:singleLine="false" android:maxLines="3" android:ellipsize="end"
+                    android:lineSpacingExtra="2dp" android:paddingVertical="10dp"
+                    android:background="@drawable/ink" android:textColor="#FFFFFF"
+                    android:drawableEnd="@null" android:visibility="gone" />
+                <ToggleButton android:id="@+id/day_assignment" style="@style/SettingsRow"
+                    android:visibility="gone" android:singleLine="false"/>
                 <include layout="@layout/folder_status" />
                 <ToggleButton android:id="@+id/day_gap" style="@style/SettingsRow"
                     android:background="@drawable/mist" android:textColor="#075853" android:visibility="gone"/>

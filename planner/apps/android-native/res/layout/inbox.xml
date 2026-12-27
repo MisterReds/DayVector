@@ -117,8 +117,8 @@
         android:layout_height="wrap_content"
         android:background="@drawable/ink"
         android:textColor="#FFFFFF"
-        android:textOn="Добавлено  ·  В локальную корзину"
-        android:textOff="Добавлено  ·  В локальную корзину"
+        android:textOn="Задача добавлена  ·  Отменить"
+        android:textOff="Задача добавлена  ·  Отменить"
         android:visibility="gone" />
     <include layout="@layout/folder_status" />
     <include layout="@layout/navigation" />

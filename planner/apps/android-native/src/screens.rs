@@ -4,6 +4,8 @@ mod navigation_ui;
 mod import_ui;
 #[path="camera_ui.rs"]
 mod camera_ui;
+#[path="day_ui.rs"]
+mod day_ui;
 #[path="folder_auto.rs"]
 mod folder_auto;
 #[path="vault_ui.rs"]
@@ -115,6 +117,7 @@ enum Action {
     ChooseLocal(local_pick_ui::Kind),
     ListOffset(usize),
     Chat(chat_ui::Command),
+    OpenAssignment,
     Knowledge(knowledge_ui::Command),
     Quick,
     Gap(i64),
@@ -232,6 +235,7 @@ pub struct Ui {
     vault: vault_ui::Screen,
     exchange: folder_auto::Auto,
     folder_badge: Option<folder_auto::Badge>,
+    return_to_chat: Option<day_ui::ReturnToChat>,
     import: import_ui::Screen,
     transfer: portable_ui::Transfer,
     private_dir: PathBuf,
@@ -626,6 +630,12 @@ impl Ui {
                 let hidden = store.hidden_tasks()?;
                 let blocks: Vec<_> = store.blocks_between(today)?.into_iter().filter(|b| !hidden.contains(&b.task_id)).collect();
                 let all = view(env, a, &root, "today_all")?;
+                if today==actual{
+                    if let Some(item)=store.day_item(today,now)?{
+                        next.day_focus(env,a,&root,item,now,today,blocks.len())?;
+                    }
+                }
+                next.day_links(env,a,&root)?;
                 next.free_interval(env,a,&root,store,today,now,&blocks)?;
                 let planned:std::collections::HashSet<_>=blocks.iter().map(|b| &b.task_id).collect();
                 let done=if planned.is_empty(){0}else{store.done_in_window(today)?};
@@ -1168,7 +1178,8 @@ impl Ui {
         if self.refresh_at>0 && time::now()>=self.refresh_at {
             self.refresh_at=time::now()+60;
             if self.grid.as_ref().is_none_or(|g|g.at_top(env).unwrap_or(false) && !g.showing(env).unwrap_or(true)){
-                self.show(env,a,store,self.page.clone())?;
+                let position=self.position(env)?;
+                self.show_at(env,a,store,self.page.clone(),position)?;
             }
         }
         if let Some(note)=self.note.as_mut(){ note.checkpoint(env,store,false)?; }
@@ -1178,6 +1189,7 @@ impl Ui {
         self.poll_exchange(env,a,store)?;
         self.folder_hint(env)?;
         self.poll_chat(env,a,store)?;
+        self.update_chat_link(env)?;
         self.poll_sync(env, a, store)?;
         self.poll_transfer(env, a, store)?;
         if let Some(picker) = self.picker.as_ref() {
@@ -1222,6 +1234,7 @@ impl Ui {
                 }
             }
             match &b.action {
+                Action::OpenAssignment=>self.open_assignment(env,a,store)?,
                 Action::Chat(command)=>{let c=*command; self.chat_command(env,a,store,c)?;}
                 Action::Knowledge(command)=>{
                     let command=command.clone();
