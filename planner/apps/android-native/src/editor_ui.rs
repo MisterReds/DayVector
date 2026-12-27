@@ -127,6 +127,10 @@ impl Card {
         if values == self.last_values {
             return Ok(true);
         }
+        // The note follows done and title in the existing draft format.
+        if values.get(2) != self.last_values.get(2) {
+            self.links.dirty = true;
+        }
         self.discard_confirm = None;
         let dirty = values != self.initial;
         let result = if dirty {

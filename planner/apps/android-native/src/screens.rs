@@ -23,6 +23,8 @@ mod dawn;
 mod planning_ui;
 #[path = "editor_ui.rs"]
 mod editor_ui;
+#[path = "note_link_ui.rs"]
+mod note_link_ui;
 use crate::startup::Start;
 #[path = "local_pick_ui.rs"]
 mod local_pick_ui;
@@ -181,6 +183,7 @@ struct Card {
     title: GlobalRef,
     done: GlobalRef,
     note: GlobalRef,
+    links: note_link_ui::Panel,
     deadline: GlobalRef,
     start: GlobalRef,
     minutes: GlobalRef,
@@ -995,12 +998,6 @@ impl Ui {
             Action::Back,
         )?;
         self.bind(env, a, root, "check_add", Action::AddCheck)?;
-        if let Some(parent_id) = parent_id.as_ref() {
-            let parent = store.task_plan(parent_id)?;
-            let label = view(env, a, root, "task_parent")?;
-            set_text(env, &label, &format!("Подзадача: {}", parent.task.title))?;
-            visible(env, &label, true)?;
-        }
         if let Some(id) = &id {
             let children = store.child_preview(id)?;
             let heading = view(env, a, root, "subtasks_heading")?;
@@ -1048,6 +1045,7 @@ impl Ui {
             title: get(env, "task_title")?,
             done: get(env, "task_done")?,
             note: get(env, "task_note")?,
+            links: note_link_ui::Panel::new(get(env, "task_saved_links")?),
             deadline: get(env, "task_deadline")?,
             start: get(env, "block_start")?,
             minutes: get(env, "block_minutes")?,
@@ -1092,34 +1090,26 @@ impl Ui {
             }
             card.original_blocks=blocks;
             card.parent_id = old.task.parent_id.clone();
-            if let Some(parent_id) = card.parent_id.as_ref() {
-                let parent = store.task_plan(parent_id)?;
-                let label = view(env, a, root, "task_parent")?;
-                set_text(env, &label, &format!(
-                    "Подзадача: {}\nДля обмена правками сервер должен поддерживать обновление подзадач.",
-                    parent.task.title
-                ))?;
-                visible(env, &label, true)?;
-            }
             card.base = Some(old.clone());
             if let Some(parent_id) = old.task.parent_id.as_deref() {
-                let heading = view(env, a, root, "received_plan_heading")?;
-                let body = view(env, a, root, "received_plan_body")?;
-                let text = match store.received_subtask_snapshot(&id, parent_id)? {
-                    Some(snapshot) => received_plan_text(&snapshot),
-                    None => "Полный снимок для этой связи не получен или связь изменилась.".to_owned(),
-                };
-                set_text(env, &body, &text)?;
-                visible(env, &heading, true)?;
-                visible(env, &body, true)?;
+                let snapshot = store.received_subtask_snapshot(&id, parent_id)?;
+                if snapshot.is_some() || store.sync_enabled()? {
+                    let heading = view(env, a, root, "received_plan_heading")?;
+                    let body = view(env, a, root, "received_plan_body")?;
+                    let text = match snapshot {
+                        Some(data) => received_plan_text(&data),
+                        None => {
+                            set_text(env, &heading, "Обмен с сервером")?;
+                            "Полная версия подзадачи с сервера пока не получена. Для обмена правками нужна поддержка подзадач на сервере.".to_owned()
+                        }
+                    };
+                    set_text(env, &body, &text)?;
+                    visible(env, &heading, true)?;
+                    visible(env, &body, true)?;
+                }
             }
             set_text(env, card.title.as_obj(), &old.task.title)?;
             set_text(env, card.note.as_obj(), &old.task.body_md)?;
-            if old.task.body_md.contains("https://") || old.task.body_md.contains("http://") {
-                let preview = view(env, a, root, "task_saved_links")?;
-                set_text(env, &preview, &old.task.body_md)?;
-                visible(env, &preview, true)?;
-            }
             set_bool(env, card.done.as_obj(), "setChecked", old.task.done)?;
             if let Some(d) = old.deadline_utc {
                 set_text(env, card.deadline.as_obj(), &time::format(d)?)?;
@@ -1139,15 +1129,24 @@ impl Ui {
                 })?;
             }
         }
+        if let Some(parent_id) = card.parent_id.as_ref() {
+            let parent = store.task_plan(parent_id)?;
+            let button = view(env, a, root, "task_parent")?;
+            button_text(env, &button, &format!("↑  В задаче «{}»", parent.task.title))?;
+            visible(env, &button, true)?;
+            self.bind(env, a, root, "task_parent", Action::Push(Page::Card(Some(parent_id.clone()))))?;
+        }
         if let Some(id)=card.id.as_deref() {
             if let Some(review)=store.child_review(id)? {
                 let heading=view(env,a,root,"received_plan_heading")?;
+                visible(env, &heading, true)?;
                 set_text(env,&heading,"Конфликт подзадачи. Выбери версию всей карточки.")?;
                 let describe=|v:&serde_json::Value| format!("{} · {}\n{}\n{}",
                     v["title"].as_str().unwrap_or_default(),
                     if v["done"]==true || v["status"]=="done" {"выполнено"} else {"открыто"},
                     v["body_md"].as_str().unwrap_or_default(),received_plan_text(v));
                 let body=view(env,a,root,"received_plan_body")?;
+                visible(env, &body, true)?;
                 set_text(env,&body,&format!("Моя версия\n{}\n\nС сервера (версия {})\n{}",
                     describe(&review.local),review.server["version"],describe(&review.server)))?;
                 let shown=Rc::new(review);
@@ -1159,11 +1158,13 @@ impl Ui {
                 }
             } else if store.child_resave_needed(id)? {
                 let heading=view(env,a,root,"received_plan_heading")?;
+                visible(env, &heading, true)?;
                 set_text(env,&heading,"После обновления проверь поля и сохрани карточку заново. Без полной версии правка останется на устройстве.")?;
             }
         }
         card.initial = card.inputs(env)?;
         card.recover(env,a,store)?;
+        card.sync_links(env,a)?;
         self.card = Some(card);
         self.permission_label(env,a)?;
         Ok(())
@@ -1207,6 +1208,7 @@ impl Ui {
         if let Some(card) = self.card.as_mut() {
             if let Some(dialog)=card.extra_action(env,a)? {self.picker=Some(dialog); return Ok(());}
             card.checkpoint(env,store,false)?;
+            if card.handle_link(env,a)? { return Ok(()); }
         }
         if let Some(grid) = self.grid.as_mut() {
             if let Some(rows) = grid.rows(env, a)? {

@@ -69,6 +69,16 @@
                         android:textStyle="bold"
                         android:letterSpacing="-0.025" />
                 </LinearLayout>
+                <ToggleButton
+                    android:id="@+id/task_parent" style="@style/DawnButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="start|center_vertical"
+                    android:textColor="@color/planner_accent"
+                    android:textSize="15sp"
+                    android:textOff=""
+                    android:textOn=""
+                    android:visibility="gone" />
                 <LinearLayout
                     android:id="@+id/quick_chips"
                     android:layout_width="match_parent"
@@ -149,13 +159,11 @@
                         android:singleLine="false"
                         android:hint="Добавить заметку…"
                         android:textColor="#536878" />
-                    <TextView
-                        android:id="@+id/task_saved_links" style="@style/PlannerBody"
+                    <LinearLayout
+                        android:id="@+id/task_saved_links"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text=""
-                        android:textSize="14sp"
-                        android:autoLink="web"
+                        android:orientation="vertical"
                         android:visibility="gone" />
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#DFE5E4" />
                     <LinearLayout
@@ -306,7 +314,6 @@
                             android:paddingHorizontal="13dp"
                             android:contentDescription="Добавить пункт" />
                     </LinearLayout>
-                    <TextView android:id="@+id/task_parent" style="@style/PlannerBody" android:visibility="gone" />
                     <TextView
                         android:id="@+id/subtasks_heading" style="@style/PlannerSection"
                         android:text="Подзадачи"

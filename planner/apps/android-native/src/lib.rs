@@ -9,6 +9,9 @@ mod navigation;
 mod filters;
 
 #[cfg(any(target_os = "android", test))]
+mod note_links;
+
+#[cfg(any(target_os = "android", test))]
 mod startup;
 
 #[cfg(any(target_os = "android", test))]

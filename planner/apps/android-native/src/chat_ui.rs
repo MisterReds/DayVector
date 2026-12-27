@@ -513,7 +513,7 @@ impl Assistant {
     }
 }
 
-fn browse(env: &mut JNIEnv, a: &JObject, url: &str) -> Result<()> {
+pub(super) fn browse(env: &mut JNIEnv, a: &JObject, url: &str) -> Result<()> {
     let url = env.new_string(url)?;
     let uri = env
         .call_static_method(

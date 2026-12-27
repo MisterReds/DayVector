@@ -1,0 +1,11 @@
+<ToggleButton xmlns:android="http://schemas.android.com/apk/res/android" style="@style/DawnButton"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:paddingHorizontal="6dp"
+    android:minHeight="48dp"
+    android:gravity="start|center_vertical"
+    android:textOn=""
+    android:textOff=""
+    android:textColor="#00695F"
+    android:textSize="15sp"
+    android:fontFamily="sans-serif-medium" />
