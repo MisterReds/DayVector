@@ -26,7 +26,7 @@ pub(super) fn preview(doc: &Document, stop: &AtomicBool, path: &Path) -> R<Batch
         .archive
         .as_ref()
         .filter(|d| d.database)
-        .ok_or("Выбери TXT, SQLite, ZIP с базой или JSON из «Все строки» DayVector.")?;
+        .ok_or("Выбери TXT, SQLite, ZIP с базой или JSON из меню «В файл» в чате.")?;
     let mut batch = Batch::prepare_local(&doc.tables().collect::<Vec<_>>(), stop, |s| {
         time::parse(s).ok().flatten()
     })?

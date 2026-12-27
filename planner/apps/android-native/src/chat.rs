@@ -590,7 +590,7 @@ fn payload(
     };
     input.push(json!({"role":"user","content":content}));
     let mut instructions = crate::proposal::INSTRUCTIONS.to_owned();
-    if !history.is_empty() && files.is_empty() {
+    if files.is_empty() {
         instructions.push_str("\nВ этом запросе нет подключённых файлов. Историю можно обсуждать, но не утверждай, что открыл прошлое вложение. Если нужны свежие данные JSON, предложи кнопку «Открыть последний JSON» при её наличии или «+» для выбора файла.");
     }
     json!({"model":model,"stream":true,"store":false,"input":input,
@@ -783,6 +783,21 @@ mod tests {
         let f =
             crate::document::Document::new("secret.txt", "text/plain", b"sample".to_vec()).unwrap();
         let p = payload("demo", &[("q".into(), "a".into())], "extract", &[&f]);
+        assert!(!p["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("нет подключённых файлов"));
+        for history in [vec![], vec![("extract".into(), "ok".into())]] {
+            let detached = payload("demo", &history, "Проверь JSON", &[]);
+            assert!(detached["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("нет подключённых файлов"));
+            assert_eq!(
+                detached["input"].as_array().unwrap().last().unwrap()["content"],
+                "Проверь JSON"
+            );
+        }
         assert_eq!(p["input"][0]["content"], "q");
         assert_eq!(p["input"][2]["content"][1]["type"], "input_file");
         assert!(!p.to_string().contains("secret.txt"));

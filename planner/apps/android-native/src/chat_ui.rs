@@ -61,6 +61,8 @@ pub(super) enum Command {
     Forget,
     DeleteOrder(Uuid),
     LastJson,
+    ForgetJson,
+    SendWithout,
     ExportMenu,
     ExportJson,
     ExportTxt,
@@ -95,6 +97,7 @@ enum Panel {
     Models,
     Settings,
     ConfirmAnalysis,
+    MissingFile,
     Existing(usize),
     Orders,
     Detail(usize),
@@ -1005,6 +1008,7 @@ impl Views {
             Panel::Detail(i) if !s.orders[i].finished && !busy => "Продолжить",
             Panel::ConfirmDelete(_) if !busy => "Удалить",
             Panel::Existing(i) if !busy => if s.orders[i].finished { "Открыть ответ" } else { "Открыть поручение" },
+            Panel::MissingFile if !busy => if s.last_json {"Подключить последний JSON"}else{"Выбрать файл"},
             Panel::ConfirmAnalysis if busy => "",
             Panel::ConfirmAnalysis if s.prepared.as_ref().is_some_and(|p| p.overview.is_some()) => {
                 if ready {
@@ -1098,6 +1102,8 @@ impl Views {
             ("chat_more", feed && !busy),
             ("chat_usage", settings && s.active),
             ("chat_logout", settings && s.active),
+            ("chat_without", self.panel==Panel::MissingFile && !busy),
+            ("chat_forget_json", settings && s.last_json && s.active && !busy),
             ("chat_fresh", matches!(self.panel, Panel::Existing(_)) && !busy),
             ("chat_action", !action.is_empty() && !(typing && !busy)),
             ("chat_status", !s.status.is_empty()),
@@ -1410,6 +1416,8 @@ impl Ui {
             ("chat_model", Model),
             ("chat_back", Back),
             ("chat_more", More),
+            ("chat_without", SendWithout),
+            ("chat_forget_json", ForgetJson),
             ("chat_fresh", FreshAnalysis),
             ("chat_action", Action),
             ("chat_preview", Add),
@@ -1613,6 +1621,15 @@ impl Ui {
                 }
                 ("Выбери модель","Доступно по твоему плану ChatGPT. Смена модели сохранит переписку.")
             }
+            Panel::MissingFile => {
+                let source=if s.last_json {
+                    "Можно подключить последний JSON из Загрузок или вернуться и выбрать другой файл через «+»."
+                } else {
+                    "Выбери файл на телефоне. Выгрузки DayVector ищи в папке Загрузки/DayVector."
+                };
+                info=format!("Сейчас к сообщению не прикреплён файл. Ассистент не видит содержимое телефона. {source}\n\nТекст останется в редакторе. Перед отправкой проверь название файла. Для переноса задач на телефоне выбери «Импорт».\n\n{}",s.draft.text.trim());
+                ("Какой файл проверить?",info.as_str())
+            }
             Panel::Settings => ("Настройки чата",privacy),
             Panel::ConfirmClear=>("Начать новый чат?","Сохранённая переписка удалится с устройства. Черновик и вложения исчезнут из чата. Задачи, записи и поручения останутся."),
             Panel::ConfirmLogout=>("Выйти из ChatGPT?","Переписка, черновик и все поручения удалятся. Для следующего разговора понадобится вход через браузер."),
@@ -1733,6 +1750,7 @@ impl Ui {
             && planner_local_store::task_import::is_transfer(&s.draft.text);
         let c = match (c, v.panel) {
             (Action, Panel::Existing(i)) => Detail(i),
+            (Action, Panel::MissingFile) => if s.last_json {LastJson}else{Files},
             _ if requested_import => Import,
             _ => c,
         };
@@ -1818,6 +1836,15 @@ impl Ui {
                             "Не удалось открыть выбор файла. Проверь системное приложение «Файлы»."
                                 .into();
                     }
+                }
+            }
+            ForgetJson => {
+                let removed=std::fs::remove_file(path.with_file_name(LAST));
+                if removed.as_ref().is_ok() || removed.is_err_and(|e| e.kind()==std::io::ErrorKind::NotFound) {
+                    s.last_json=false;
+                    s.status="Ссылка убрана. Сам файл остался в Загрузках.".into();
+                }else{
+                    s.status="Не удалось убрать ссылку. Повтори позже.".into();
                 }
             }
             LastJson => {
@@ -2107,7 +2134,12 @@ impl Ui {
                 }
                 dawn::focus(env, a, v.draft.as_obj())?;
             }
-            Send => {
+            Send | SendWithout => {
+                if c==Send && s.draft.file.is_none() && s.reader.is_none()
+                    && s.selection.is_none() && crate::conversation::asks_for_source(&s.draft.text)
+                {
+                    return self.panel(env,a,store,Panel::MissingFile);
+                }
                 let current = if s.draft.items.is_empty() {
                     Ok(Vec::new())
                 } else {
@@ -2153,6 +2185,9 @@ impl Ui {
             }
             Back | Mic | VoiceCancel | VoiceDone | ForgetVoice | ForgetGiga | Giga | Whisper
             | External => {}
+        }
+        if v.panel==Panel::MissingFile && matches!(c,LastJson|Files|SendWithout) {
+            return self.panel(env,a,store,Panel::Feed);
         }
         v.render(env, a, s)
     }
