@@ -285,7 +285,7 @@ impl Ui {
             return Ok(());
         }
         let s = &mut self.import;
-        if let Some(result) = s.file.as_ref().and_then(|f| f.take()) {
+        if let Some(result) = s.file.as_ref().and_then(|f| f.take(env,a)) {
             s.file = None;
             match result {
                 chat_file::Outcome::Cancelled => s.finish("Выбор отменён. Задачи не изменены."),

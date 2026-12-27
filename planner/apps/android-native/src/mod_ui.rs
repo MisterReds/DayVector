@@ -28,7 +28,8 @@ fn short_permission(permission: Permission) -> &'static str {
 }
 
 impl Ui {
-    pub fn import_start(&mut self) {
+    pub fn import_start(&mut self,file:super::super::mod_file::Import) {
+        self.mod_read=Some(std::rc::Rc::new(file));
         self.pending_mod = None;
         self.mod_rollback = None;
         self.mod_banner = "Открываю пакет…".into();
@@ -62,6 +63,10 @@ impl Ui {
         self.mod_notice(env, &self.mod_banner)?;
         visible(env, &install, false)?;
         let has_prompt = self.pending_mod.is_some() || self.mod_rollback.is_some();
+        let pick = view(env,a,root,"mod_open")?;
+        let idle = !has_prompt && self.mod_read.is_none();
+        visible(env,&pick,idle)?;
+        if idle { self.bind(env,a,root,"mod_open",Action::ChooseLocal(super::local_pick_ui::Kind::Package))?; }
         visible(env, &cancel, has_prompt)?;
         if has_prompt {
             self.clicks.push(Click {
@@ -86,7 +91,7 @@ impl Ui {
                         manifest.id(), manifest.version()
                     ))?;
                     for &permission in manifest.requested_permissions() {
-                        let check = new_view(env, a, "android/widget/CheckBox")?;
+                        let check = inflate(env, a, "mod_permission")?;
                         set_text(env, &check, permission_label(permission))?;
                         add(env, &request, &check)?;
                         self.mod_choices.push((permission, env.new_global_ref(check)?));

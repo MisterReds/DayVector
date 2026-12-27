@@ -20,6 +20,8 @@ mod planning_ui;
 #[path = "editor_ui.rs"]
 mod editor_ui;
 use crate::startup::Start;
+#[path = "local_pick_ui.rs"]
+mod local_pick_ui;
 #[path = "mod_ui.rs"]
 mod mod_ui;
 #[path = "portable_ui.rs"]
@@ -108,6 +110,7 @@ pub enum Page {
     NewSubtask(String),
 }
 enum Action {
+    ChooseLocal(local_pick_ui::Kind),
     ListOffset(usize),
     Chat(chat_ui::Command),
     Knowledge(knowledge_ui::Command),
@@ -217,6 +220,8 @@ pub struct Ui {
     picker: Option<picker::Picker>,
     grid: Option<grid::Grid>,
     grid_clicks: Vec<Click>,
+    local_pick: Option<(local_pick_ui::Kind,Rc<super::chat_file::Selection>)>,
+    mod_read: Option<Rc<super::mod_file::Import>>,
     pending_mod: Option<Arc<ModPackage>>,
     mod_rollback: Option<(String, String, String)>,
     mod_banner: String,
@@ -437,9 +442,10 @@ impl Ui {
             restore_y: position.scroll,
             chat: self.chat.clone(),
             history: self.history.clone(),
-            pending_mod: self.pending_mod.clone(),
+            mod_read: if page==Page::Mods {self.mod_read.clone()}else{None},
+            pending_mod: if page==Page::Mods {self.pending_mod.clone()}else{None},
             mod_rollback: (page == Page::Mods).then(|| self.mod_rollback.clone()).flatten(),
-            mod_banner: self.mod_banner.clone(),
+            mod_banner: if page==Page::Mods {self.mod_banner.clone()}else{String::new()},
             private_dir: self.private_dir.clone(),
             import: if let Some(id)=position.receipt {
                 store.import_receipt(id)?.map(import_ui::Screen::report).unwrap_or_default()
@@ -834,6 +840,7 @@ impl Ui {
         env.call_method(&root, "requestFocus", "()Z", &[])?;
         if self.page==Page::Vault || self.page==Page::Chat || self.card.is_some() || self.note.is_some() || matches!(self.page, Page::Notes(_,_) | Page::Search(_) | Page::Inbox) { dawn::hide_keyboard(env,a)?; }
         if quick {dawn::overlay(env,a,&root)?;}else{set_content(env,a,&root)?;}
+        if next.page!=Page::Mods {self.close_mod(env);}
         *self = next;
         Ok(())
     }
@@ -1156,6 +1163,7 @@ impl Ui {
             }
         }
         if let Some(note)=self.note.as_mut(){ note.checkpoint(env,store,false)?; }
+        self.poll_local_file(env,a,store)?;
         self.poll_import(env,a,store)?;
         self.poll_vault(env,a,store)?;
         self.poll_chat(env,a,store)?;
@@ -1419,6 +1427,7 @@ impl Ui {
                 }
                 Action::Import(cmd)=>self.import_command(env,a,store,cmd.clone())?,
                 Action::Vault(cmd)=>self.vault_cmd(env,a,store,*cmd)?,
+                Action::ChooseLocal(kind)=>self.choose_local(env,a,store,*kind)?,
                 Action::Transfer(action) => self.transfer_action(env, a, store, *action)?,
                 Action::SaveSync => self.save_sync_settings(env, store)?,
                 Action::StartSync => self.sync_now(env, store)?,

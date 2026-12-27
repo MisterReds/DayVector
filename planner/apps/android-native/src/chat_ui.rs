@@ -1993,7 +1993,7 @@ impl Ui {
                 v.render(env, a, s)?;
             }
         }
-        if let Some(outcome) = s.selection.as_ref().and_then(|ticket| ticket.take()) {
+        if let Some(outcome) = s.selection.as_ref().and_then(|ticket| ticket.take(env,a)) {
             s.selection = None;
             match outcome {
                 chat_file::Outcome::Cancelled => {}

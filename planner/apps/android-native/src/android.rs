@@ -79,7 +79,6 @@ struct State {
     timer: OwnedFd,
     store: Store,
     ui: screens::Ui,
-    file_import: Option<mod_file::Import>,
 }
 
 impl State {
@@ -135,7 +134,6 @@ impl State {
             activity_object: env.new_global_ref(&object)?,
             store: Store::open(&internal.join("planner.sqlite3"))?,
             ui: screens::Ui::with_private_dir(internal),
-            file_import: None,
         });
         let page = if let Some(id) = alarms::opened(&mut env, &object, &state.store)? {
             screens::Page::Card(Some(id))
@@ -167,8 +165,7 @@ impl State {
             }
             Ok(None) => match mod_file::Import::begin(&mut env, &object) {
                 Ok(Some(file)) => {
-                    state.file_import = Some(file);
-                    state.ui.import_start();
+                    state.ui.import_start(file);
                     screens::Page::Mods
                 }
                 Ok(None) => state.ui.reconnect_chat(),
@@ -216,16 +213,6 @@ unsafe extern "C" fn dispatch(fd: c_int, _events: c_int, data: *mut c_void) -> c
         return 1;
     };
     let result = env.with_local_frame(64, |env| -> Result<()> {
-        if let Some(outcome) = state.file_import.as_ref().and_then(|file| file.poll(env)) {
-            state.file_import = None;
-            state.ui.imported(outcome);
-            state.ui.show(
-                env,
-                state.activity_object.as_obj(),
-                &state.store,
-                screens::Page::Mods,
-            )?;
-        }
         if state.back.take() {
             state.ui.system_back(env, state.activity_object.as_obj(), &mut state.store)?;
         } else {
@@ -279,9 +266,7 @@ unsafe extern "C" fn destroy(activity: *mut ANativeActivity) {
         if let Ok(mut env) = unsafe { JNIEnv::from_raw(raw.env) } {
             if state.back.close(&mut env).is_err(){let _=env.exception_clear();}
             state.ui.close_transfer(&mut env);
-            if let Some(file) = state.file_import.as_ref() {
-                file.cancel(&mut env);
-            }
+            state.ui.close_mod(&mut env);
         }
         unsafe {
             ndk_sys::ALooper_removeFd(state.looper.as_ptr(), state.timer.as_raw_fd());

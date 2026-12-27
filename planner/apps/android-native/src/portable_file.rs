@@ -112,9 +112,10 @@ impl Import {
             _ => return Ok(None),
         };
         verify_grant(env, activity, &intent, &uri)?;
-        let dir = env.call_method(activity, "getCacheDir", "()Ljava/io/File;", &[])?.l()?;
-        let path = env.call_method(&dir,"getAbsolutePath","()Ljava/lang/String;",&[])?.l()?;
-        let cache=PathBuf::from(string(env,path)?.ok_or("Нет временной папки.")?);
+        Self::from_uri(env,activity,&uri,format).map(Some)
+    }
+    pub(super) fn from_uri(env:&mut JNIEnv, activity:&JObject, uri:&JObject,format:Format)->Result<Self>{
+        let cache=cache_dir(env,activity)?;
         let deadline=Instant::now()+Duration::from_secs(9);
         let cancel = env.new_object("android/os/CancellationSignal", "()V", &[])?;
         let cancelled = env.new_global_ref(cancel)?;
@@ -150,11 +151,11 @@ impl Import {
                 Format::Text => "Не удалось прочитать список. Нужен TXT в UTF-8 до 8 МБ.",
             }));
         })?;
-        Ok(Some(Self {
+        Ok(Self {
             result,
             cancelled,
             started: Instant::now(),
-        }))
+        })
     }
 
     pub fn poll(
@@ -396,6 +397,12 @@ pub(super) fn save_download(
     Ok(env.new_global_ref(uri)?)
 }
 
+pub(super) fn cache_dir(env:&mut JNIEnv,activity:&JObject)->Result<PathBuf>{
+    let dir = env.call_method(activity, "getCacheDir", "()Ljava/io/File;", &[])?.l()?;
+    let path = env.call_method(&dir,"getAbsolutePath","()Ljava/lang/String;",&[])?.l()?;
+    Ok(PathBuf::from(string(env,path)?.ok_or("Нет временной папки.")?))
+}
+
 pub(super) fn verify_grant(
     env: &mut JNIEnv,
     activity: &JObject,
@@ -425,6 +432,19 @@ pub(super) fn verify_grant(
         )
     {
         return Err("Сохрани файл в «Загрузки» и поделись локальной копией через «Файлы».".into());
+    }
+    verify_selection(env, activity, intent, uri)
+}
+
+// DocumentsUI can serve one explicitly picked item from a cloud provider.
+// Unsolicited VIEW/SEND intents must still pass the authority allowlist above.
+pub(super) fn verify_selection(env:&mut JNIEnv,activity:&JObject,intent:&JObject,uri:&JObject)->Result<()>{
+    if uri.is_null() || !env.is_instance_of(uri,"android/net/Uri")?{
+        return Err("Не выбран документ.".into())
+    }
+    let scheme=env.call_method(uri,"getScheme","()Ljava/lang/String;",&[])?.l()?;
+    if string(env,scheme)?.as_deref()!=Some("content"){
+        return Err("Нужен доступ к документу из системного диалога.".into())
     }
     let pid = env
         .call_static_method("android/os/Process", "myPid", "()I", &[])?

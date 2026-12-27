@@ -5,9 +5,7 @@ use jni::{
 };
 use planner_mod_contract::{ModPackage, HOST_API, MAX_PACKAGE_BYTES};
 use std::{
-    fs::File,
     io::Read,
-    os::fd::FromRawFd,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
@@ -75,6 +73,12 @@ impl Import {
         if scheme.is_null() || env.get_string(&scheme)?.to_str()? != "content" {
             return Err("Принимается только файл, которым поделился Android.".into());
         }
+        Self::from_uri(env,activity,&uri).map(Some)
+    }
+
+    pub(super) fn from_uri(env:&mut JNIEnv,activity:&JObject,uri:&JObject)->Result<Self>{
+        let cache=super::portable_file::cache_dir(env,activity)?;
+        let deadline=Instant::now()+Duration::from_secs(9);
         let cancel = env.new_object("android/os/CancellationSignal", "()V", &[])?;
         let cancel = env.new_global_ref(cancel)?;
         let worker_cancel = cancel.clone();
@@ -101,26 +105,19 @@ impl Import {
                 let desc=env.call_method(resolver.as_obj(),"openFileDescriptor",
                     "(Landroid/net/Uri;Ljava/lang/String;Landroid/os/CancellationSignal;)Landroid/os/ParcelFileDescriptor;",
                     &[JValue::Object(uri.as_obj()),JValue::Object(mode.as_ref()),JValue::Object(worker_cancel.as_obj())])?.l()?;
-                if desc.is_null() {return Err("No descriptor".into());}
-                let fd=env.call_method(&desc,"detachFd","()I",&[])?.i()?;
-                if fd<0 {return Err("Invalid descriptor".into());}
-                // detachFd transfers ownership of this fd to this native caller.
-                let handle=unsafe{File::from_raw_fd(fd)};
-                let metadata=handle.metadata()?;
-                if !metadata.is_file() || metadata.len()>MAX_PACKAGE_BYTES as u64 {
-                    return Err("Unsupported asset".into());
-                }
+                let file=super::portable_file::owned_file(&mut env,&desc)?;
+                let (handle,_)=crate::file_source::seekable(file,&cache,MAX_PACKAGE_BYTES,deadline,&AtomicBool::new(false))?;
                 let mut bytes=Vec::new();
                 handle.take((MAX_PACKAGE_BYTES+1) as u64).read_to_end(&mut bytes)?;
                 ModPackage::read(&bytes,&HOST_API).map_err(|_|"Malformed package".into())
             })();
             let _=sender.send(data.map_err(|_|"Не удалось открыть пакет .dvmod. Проверь файл или сохрани его в память телефона."));
         })?;
-        Ok(Some(Self {
+        Ok(Self {
             result,
             cancel,
             started: Instant::now(),
-        }))
+        })
     }
 
     pub fn poll(

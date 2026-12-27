@@ -92,6 +92,11 @@ impl Ui {
             && self.transfer.save.is_none()
             && self.transfer.preview.is_none()
             && !self.transfer.ask_export;
+        for (id,format) in [("transfer_json",portable_file::Format::Snapshot),("transfer_txt",portable_file::Format::Text)] {
+            let btn=view(env,activity,root,id)?;
+            visible(env,&btn,idle)?;
+            if idle {self.bind(env,activity,root,id,Action::ChooseLocal(super::local_pick_ui::Kind::Data(format)))?;}
+        }
         let notice = if let Some((format, preview)) = &self.transfer.preview {
             let counts = preview.counts();
             let mut message = format!(

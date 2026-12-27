@@ -119,18 +119,28 @@ pub fn start(env: &mut JNIEnv, a: &JObject) -> Result<Reader> {
 
 const PICK_DOCUMENT: i32 = 0x4456;
 
-pub enum Outcome {
+pub enum Outcome<T=Reader> {
     Cancelled,
-    Selected(Reader),
+    Selected(T),
     Unreadable,
 }
 pub struct Selection {
     activity: jni::objects::GlobalRef,
-    outcome: RefCell<Option<Outcome>>,
+    outcome: RefCell<Option<Outcome<jni::objects::GlobalRef>>>,
 }
 impl Selection {
-    pub fn take(&self) -> Option<Outcome> {
+    pub fn take_uri(&self) -> Option<Outcome<jni::objects::GlobalRef>> {
         self.outcome.borrow_mut().take()
+    }
+    pub fn take(&self, env:&mut JNIEnv, a:&JObject) -> Option<Outcome> {
+        Some(match self.take_uri()? {
+            Outcome::Cancelled => Outcome::Cancelled,
+            Outcome::Unreadable => Outcome::Unreadable,
+            Outcome::Selected(uri) => match read_uri(env,a,uri.as_obj()) {
+                Ok(reader)=>Outcome::Selected(reader),
+                Err(_)=>{let _=env.exception_clear();Outcome::Unreadable}
+            }
+        })
     }
 }
 
@@ -174,7 +184,7 @@ extern "system" fn on_activity_result(
         Outcome::Unreadable
     } else {
         match picked(&mut env, &activity, &data) {
-            Ok(reader) => Outcome::Selected(reader),
+            Ok(uri) => Outcome::Selected(uri),
             Err(_) => {
                 let _ = env.exception_clear();
                 Outcome::Unreadable
@@ -260,12 +270,12 @@ pub fn pick(env: &mut JNIEnv, a: &JObject) -> Result<Rc<Selection>> {
 }
 
 /// Only for the actual activity result, never an incoming VIEW or SEND intent.
-pub fn picked(env: &mut JNIEnv, a: &JObject, intent: &JObject) -> Result<Reader> {
+fn picked(env: &mut JNIEnv, a: &JObject, intent: &JObject) -> Result<jni::objects::GlobalRef> {
     let uri = env
         .call_method(intent, "getData", "()Landroid/net/Uri;", &[])?
         .l()?;
-    portable_file::verify_grant(env, a, intent, &uri)?;
-    read_uri(env, a, &uri)
+    portable_file::verify_selection(env, a, intent, &uri)?;
+    Ok(env.new_global_ref(uri)?)
 }
 
 fn read_uri(env: &mut JNIEnv, a: &JObject, uri: &JObject) -> Result<Reader> {

@@ -8,7 +8,10 @@
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
             android:orientation="vertical">
             <TextView style="@style/PlannerBody"
-                android:text="В приложении «Файлы» открой «Поделиться» у пакета .dvmod и выбери DayVector. Установка работает без сети." />
+                android:text="Перед установкой проверь автора и выбери разрешения. Пакет можно открыть без сети." />
+            <ToggleButton android:id="@+id/mod_open" style="@style/PlannerSecondaryButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp"
+                android:textOff="Выбрать пакет .dvmod" android:textOn="Выбрать пакет .dvmod" android:textAllCaps="false" />
             <TextView android:id="@+id/mod_message" style="@style/PlannerBody" />
             <LinearLayout android:id="@+id/mod_requests" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:orientation="vertical" />
