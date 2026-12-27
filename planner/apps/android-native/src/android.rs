@@ -1,3 +1,5 @@
+#[path = "back.rs"]
+mod back;
 #[path = "camera_ndk.rs"]
 mod camera_ndk;
 #[path = "camera_image.rs"]
@@ -69,6 +71,7 @@ fn log_error() {
 }
 
 struct State {
+    back: std::rc::Rc<back::Window>,
     reminder_revision: u64,
     activity: NonNull<ANativeActivity>,
     activity_object: GlobalRef,
@@ -124,6 +127,7 @@ impl State {
         }
         let internal = PathBuf::from(path);
         let mut state = Box::new(Self {
+            back: back::Window::bind(&mut env, &object)?,
             reminder_revision:0,
             activity,
             looper,
@@ -222,9 +226,11 @@ unsafe extern "C" fn dispatch(fd: c_int, _events: c_int, data: *mut c_void) -> c
                 screens::Page::Mods,
             )?;
         }
-        state
-            .ui
-            .tick(env, state.activity_object.as_obj(), &mut state.store)?;
+        if state.back.take() {
+            state.ui.system_back(env, state.activity_object.as_obj(), &mut state.store)?;
+        } else {
+            state.ui.tick(env, state.activity_object.as_obj(), &mut state.store)?;
+        }
         let rev=planner_local_store::reminders::revision();
         if state.reminder_revision!=rev{
             state.reminder_revision=rev;
@@ -271,6 +277,7 @@ unsafe extern "C" fn destroy(activity: *mut ANativeActivity) {
         state.ui.park_chat();
         state.arm(false);
         if let Ok(mut env) = unsafe { JNIEnv::from_raw(raw.env) } {
+            if state.back.close(&mut env).is_err(){let _=env.exception_clear();}
             state.ui.close_transfer(&mut env);
             if let Some(file) = state.file_import.as_ref() {
                 file.cancel(&mut env);

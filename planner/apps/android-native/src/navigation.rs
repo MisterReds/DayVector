@@ -4,6 +4,10 @@ pub struct History<T> {
 }
 
 impl<T> History<T> {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn push(&mut self, page: T) {
         self.entries.push(page);
     }
@@ -28,6 +32,18 @@ mod tests {
         assert_eq!(history.pop(), Some(parent));
         assert_eq!(history.pop(), Some(inbox));
         assert_eq!(history.pop(), None);
+    }
+
+    #[test]
+    fn restoring_a_position_does_not_consume_the_history_on_failed_render() {
+        let mut history = History::default();
+        history.push(("Inbox", 40, 530));
+        history.push(("Card", 0, 123));
+        let mut pending = history.clone();
+        assert_eq!(pending.pop(), Some(("Card", 0, 123)));
+        assert_eq!(history.pop(), Some(("Card", 0, 123)));
+        assert_eq!(history.pop(), Some(("Inbox", 40, 530)));
+        assert!(history.is_empty());
     }
 
     #[test]

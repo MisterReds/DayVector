@@ -1,6 +1,9 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/PlannerPage">
-    <TextView style="@style/PlannerTitle" android:text="Настройки"/>
-    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <ToggleButton android:id="@+id/settings_close" style="@style/ChatIcon" android:drawableStart="@drawable/ico_back" android:contentDescription="Назад"/>
+        <TextView style="@style/PlannerTitle" android:layout_width="0dp" android:layout_weight="1" android:text="Настройки"/>
+    </LinearLayout>
+    <ScrollView android:id="@+id/page_scroll" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
             <TextView style="@style/PlannerSection" android:text="При запуске"/>
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"

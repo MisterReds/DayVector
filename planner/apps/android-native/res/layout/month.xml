@@ -58,7 +58,7 @@
             android:drawableStart="@drawable/ico_week" android:drawablePadding="6dp"
             android:textOn="Неделя" android:textOff="Неделя" android:textColor="#047467" />
     </LinearLayout>
-    <ScrollView android:layout_width="match_parent" android:layout_height="0dp"
+    <ScrollView android:id="@+id/page_scroll" android:layout_width="match_parent" android:layout_height="0dp"
         android:layout_weight="1" android:scrollbars="none">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
             android:orientation="vertical">

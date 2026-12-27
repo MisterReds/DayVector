@@ -1,4 +1,4 @@
-//! Host-only writer for a fixed, three-class DEX 035 (Android 9+).
+//! Host-only writer for a fixed, four-class DEX 035 (Android 9+).
 //! Format: https://source.android.com/docs/core/runtime/dex-format
 //! No parser, input bytecode, source compiler or runtime code generation.
 use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
@@ -15,17 +15,21 @@ const SYSTEM: &str = "Ljava/lang/System;";
 const ASSISTANT: &str = "Lorg/misterreds/dayvector/AssistantService;";
 const DOCUMENT: &str = "Lorg/misterreds/dayvector/DocumentActivity;";
 const ALARM: &str = "Lorg/misterreds/dayvector/ReminderReceiver;";
+const BACK: &str = "Lorg/misterreds/dayvector/BackHandler;";
+const OBJECT: &str = "Ljava/lang/Object;";
+const BACK_INTERFACE: &str = "Landroid/window/OnBackInvokedCallback;";
 const LIB: &str = "planner_android_native";
 type Proto = (&'static str, &'static [&'static str]);
 type Method = (&'static str, &'static str, Proto);
 const INIT: Proto = ("V", &[]);
 const LOAD: Method = (SYSTEM, "loadLibrary", ("V", &[STRING]));
-const CLASSES: [(&str, &str); 3] = [
+const CLASSES: [(&str, &str); 4] = [
     (ASSISTANT, SERVICE),
+    (BACK, OBJECT),
     (DOCUMENT, ACTIVITY),
     (ALARM, RECEIVER),
 ];
-const NATIVE: [(Method, u32); 6] = [
+const NATIVE: [(Method, u32); 8] = [
     ((ASSISTANT, "onBind", (BINDER, &[INTENT])), 0x101),
     (
         (ASSISTANT, "onStartCommand", ("I", &[INTENT, "I", "I"])),
@@ -36,6 +40,8 @@ const NATIVE: [(Method, u32); 6] = [
         (DOCUMENT, "onActivityResult", ("V", &["I", "I", INTENT])),
         0x104,
     ),
+    ((BACK, "onBackInvoked", INIT), 0x101),
+    ((DOCUMENT, "onBackPressed", INIT), 0x101),
     ((DOCUMENT, "onNewIntent", ("V", &[INTENT])), 0x104),
     ((ALARM, "onReceive", ("V", &[CONTEXT, INTENT])), 0x101),
 ];
@@ -96,6 +102,7 @@ fn generate() -> Vec<u8> {
     let types = methods
         .iter()
         .flat_map(|&(class, _, (ret, args))| [class, ret].into_iter().chain(args.iter().copied()))
+        .chain([BACK_INTERFACE])
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
@@ -138,6 +145,11 @@ fn generate() -> Vec<u8> {
         }
         d.align();
     }
+    // Loaded only on API 33+. Legacy Activity remains independently loadable.
+    let back_interfaces = d.pos();
+    d.words(&[1]);
+    d.shorts(&[ty(BACK_INTERFACE)]);
+    d.align();
     let constructor = d.pos();
     for (_, parent) in CLASSES {
         d.shorts(&[1, 1, 1, 0]);
@@ -190,11 +202,11 @@ fn generate() -> Vec<u8> {
         (0x0002, types.len() as u32, types_at),
         (0x0003, protos.len() as u32, protos_at),
         (0x0005, methods.len() as u32, methods_at),
-        (0x0006, 3, classes_at),
+        (0x0006, CLASSES.len() as u32, classes_at),
         (0x2002, strings.len() as u32, data),
-        (0x1001, lists.len() as u32, params),
-        (0x2001, 4, constructor),
-        (0x2000, 3, class_data),
+        (0x1001, lists.len() as u32 + 1, params),
+        (0x2001, CLASSES.len() as u32 + 1, constructor),
+        (0x2000, CLASSES.len() as u32, class_data),
         (0x1000, 1, map),
     ];
     d.words(&[sections.len() as u32]);
@@ -233,7 +245,7 @@ fn generate() -> Vec<u8> {
             ty(class) as u32,
             0x11,
             ty(parent) as u32,
-            0,
+            if class == BACK { back_interfaces } else { 0 },
             u32::MAX,
             0,
             offset,
@@ -262,30 +274,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_three_constructors_and_receiver_loader() {
+    fn only_four_constructors_and_receiver_loader() {
         let dex = generate();
         assert_eq!(dex, generate());
-        assert!(dex.len() < 1800);
+        assert!(dex.len() < 1900);
         let read = |i: usize| u32::from_le_bytes(dex[i..i + 4].try_into().unwrap());
         assert_eq!(read(32), dex.len() as u32);
-        assert_eq!(read(96), 3);
-        assert_eq!(read(88), 14);
+        assert_eq!(read(96), 4);
+        assert_eq!(read(88), 18);
         let map = read(52) as usize;
         let code = (0..read(map) as usize)
             .map(|n| map + 4 + n * 12)
             .find(|&i| read(i) == 0x2001)
             .unwrap();
-        assert_eq!(read(code + 4), 4);
+        assert_eq!(read(code + 4), 5);
         let start = read(code + 8) as usize;
-        for i in 0..3 {
+        for i in 0..4 {
             let base = start + i * 24;
             assert_eq!(read(base + 12), 4);
             assert_eq!(read(base + 16) & 65535, 0x1070);
             assert_eq!(read(base + 20), 0xe0000);
         }
-        assert_eq!(read(start + 72 + 12), 6);
-        assert_eq!(read(start + 72 + 16) & 65535, 0x001a);
-        assert_eq!(read(start + 72 + 20) & 65535, 0x1071);
-        assert_eq!(read(start + 72 + 24), 0xe0000);
+        assert_eq!(read(start + 96 + 12), 6);
+        assert_eq!(read(start + 96 + 16) & 65535, 0x001a);
+        assert_eq!(read(start + 96 + 20) & 65535, 0x1071);
+        assert_eq!(read(start + 96 + 24), 0xe0000);
     }
 }

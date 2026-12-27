@@ -105,8 +105,8 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     assert set(['AndroidManifest.xml','resources.arsc',sys.argv[2]]) <= set(names)
     assert len(set(names))==len(names)
     assert names.count('classes.dex') == 1
-    # Only the audited Rust-generated Activity, Service and Receiver are permitted.
-    assert hashlib.sha256(apk.read('classes.dex')).hexdigest() == '75b120328b24425b0e69dcf6706bf7e505a8c541822c59271d11ba94e7f57197'
+    # Only the audited Rust-generated Activity, Service, BackHandler and Receiver are permitted.
+    assert hashlib.sha256(apk.read('classes.dex')).hexdigest() == 'e68028db2a5f8c972c3d06627f616ff92bcc24999bf6b8209b20fa4355fb7efb'
     for name in names:
         if name == 'classes.dex':
             continue
@@ -127,7 +127,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
             if re.search(rb'http://127[.]0[.]0[.]1:[0-9]+/(?:api/accounts|v1)', b):
                 raise SystemExit('Test service found in release candidate.')
         assert not re.search(rb'(?:dex\n|cdex)[0-9]{3}\0|android[/\.]webkit[/\.]WebView',b),name
-    print('Verified native ABI, pinned Rust-generated Activity, Service and Receiver DEX and no WebView signature.')
+    print('Verified native ABI, pinned Rust-generated Activity, Service, BackHandler and Receiver DEX and no WebView signature.')
 PY
 mkdir -p "$(dirname "$out")"
 (set -C; cat "$apk" > "$out")

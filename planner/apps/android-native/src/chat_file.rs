@@ -193,6 +193,11 @@ pub fn bind_result(env: &mut JNIEnv, activity: &JObject) -> Result<()> {
         class,
         &[
             jni::NativeMethod {
+                name: "onBackPressed".into(),
+                sig: "()V".into(),
+                fn_ptr: super::back::pressed as *const () as *mut _,
+            },
+            jni::NativeMethod {
                 name: "onActivityResult".into(),
                 sig: "(IILandroid/content/Intent;)V".into(),
                 fn_ptr: on_activity_result as *const () as *mut std::ffi::c_void,

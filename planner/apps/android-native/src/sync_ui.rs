@@ -40,7 +40,7 @@ impl Ui {
             a,
             root,
             "sync_conflicts",
-            Action::Navigate(Page::Conflicts),
+            Action::Push(Page::Conflicts),
         )?;
         let current = Sealed::read(&self.private_dir.join("sync-connection.json"))?;
         let controls = Controls {
@@ -163,7 +163,7 @@ impl Ui {
         root: &JObject<'_>,
         store: &Store,
     ) -> Result<()> {
-        self.bind(env, a, root, "conflict_back", Action::Navigate(Page::Sync))?;
+        self.bind(env, a, root, "conflict_back", Action::Back)?;
         let notice = view(env, a, root, "conflict_notice")?;
         let rows = view(env, a, root, "conflict_rows")?;
         let conflict = store.sync_conflicts()?;

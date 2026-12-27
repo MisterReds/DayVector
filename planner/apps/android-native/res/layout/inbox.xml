@@ -101,7 +101,7 @@
             android:paddingHorizontal="1dp"
             android:textSize="12sp" />
     </LinearLayout>
-    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+    <ScrollView android:id="@+id/page_scroll" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
             <TextView android:id="@+id/inbox_empty" style="@style/PlannerBody" android:text="@string/inbox_empty" />
             <LinearLayout

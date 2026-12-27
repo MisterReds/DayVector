@@ -293,7 +293,7 @@ impl Ui {
         } else {
             return page;
         }
-        self.history.push(page);
+        self.history.push((page, Default::default()));
         Page::Chat
     }
 }
@@ -1641,7 +1641,7 @@ impl Ui {
             if v.panel != Panel::Feed {
                 return self.panel(env, a, store, Panel::Feed);
             }
-            if self.history.clone().pop().is_none() {
+            if self.history.is_empty() {
                 env.call_method(a, "finish", "()V", &[])?;
                 return Ok(());
             }

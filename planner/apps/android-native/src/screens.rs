@@ -1,3 +1,5 @@
+#[path="navigation_ui.rs"]
+mod navigation_ui;
 #[path="import_ui.rs"]
 mod import_ui;
 #[path="camera_ui.rs"]
@@ -111,7 +113,6 @@ enum Action {
     Knowledge(knowledge_ui::Command),
     Quick,
     Gap(i64),
-    Return,
     Expand(GlobalRef),
     Reveal(GlobalRef,GlobalRef),
     ArchiveNew(String),
@@ -207,7 +208,9 @@ pub struct Ui {
     refresh_at: i64,
     archive_new: Option<GlobalRef>,
     quick_root: Option<GlobalRef>,
-    history: crate::navigation::History<Page>,
+    history: crate::navigation::History<(Page,navigation_ui::Position)>,
+    page_scroll: Option<GlobalRef>,
+    restore_y: i32,
     clicks: Vec<Click>,
     card: Option<Card>,
     note: Option<knowledge_ui::Editor>,
@@ -423,17 +426,24 @@ impl Ui {
         store: &Store,
         page: Page,
     ) -> Result<()> {
+        let offset = if self.page==page {self.list_offset}else{0};
+        self.show_at(env,a,store,page,navigation_ui::Position { offset, ..Default::default() })
+    }
+    fn show_at(&mut self,env:&mut JNIEnv,a:&JObject,store:&Store,page:Page,position:navigation_ui::Position) -> Result<()> {
         // Prepare complete replacement before detaching the existing page/draft.
         let mut next = Self {
             page: page.clone(),
-            list_offset: if self.page==page { self.list_offset }else{0},
+            list_offset: position.offset,
+            restore_y: position.scroll,
             chat: self.chat.clone(),
             history: self.history.clone(),
             pending_mod: self.pending_mod.clone(),
             mod_rollback: (page == Page::Mods).then(|| self.mod_rollback.clone()).flatten(),
             mod_banner: self.mod_banner.clone(),
             private_dir: self.private_dir.clone(),
-            import: if page==Page::Import {self.import.clone()}else{Default::default()},
+            import: if let Some(id)=position.receipt {
+                store.import_receipt(id)?.map(import_ui::Screen::report).unwrap_or_default()
+            }else if page==Page::Import {self.import.clone()}else{Default::default()},
             vault: if page==Page::Vault {self.vault.clone()} else {Default::default()},
             transfer: self.transfer.clone(),
             sync_status: self.sync_status.clone(),
@@ -462,12 +472,15 @@ impl Ui {
             Page::Conflicts => "conflicts",
         };
         let root = inflate(env, a, layout)?;
+        if matches!(layout,"inbox"|"today"|"notes"|"settings"|"week"|"month"|"collection"|"import_tasks"|"task"){
+            next.page_scroll=Some(named_ref(env,a,&root,if layout=="today"{"today_scroll"}else{"page_scroll"})?);
+        }
         let quick=matches!(page,Page::Card(None)) && !matches!(self.page,Page::Drafts)
             && store.draft("new")?.is_none();
         if page==Page::Import {next.build_import(env,a,&root,store)?;} else if page==Page::Vault {
             next.build_vault(env,a,&root)?;
         } else if page==Page::Chat {
-            next.chat.day = match self.page { Page::Day(at) => Some(at), _ => None };
+            next.chat.day = match self.page { Page::Day(at) => Some(at), Page::Chat|Page::Import => self.chat.day, _ => None };
             next.build_chat(env,a,&root,store)?;
         } else if let Page::Note(ref id)=page {
             next.note_editor(env,a,&root,store,id.as_deref())?;
@@ -506,8 +519,8 @@ impl Ui {
         } else {
             let main=matches!(page,Page::Today|Page::Day(_)|Page::Inbox|Page::Search(_)|Page::Archive|Page::Filtered(_,_)|Page::Overdue|Page::Deadlines(_)|Page::Children(_)|Page::Imported(_));
             if main {
-                next.bind(env,a,&root,"open_settings",Action::Navigate(Page::Settings))?;
-                next.bind(env,a,&root,"nav_overdue",Action::Navigate(Page::Overdue))?;
+                next.bind(env,a,&root,"open_settings",Action::Push(Page::Settings))?;
+                next.bind(env,a,&root,"nav_overdue",Action::Push(Page::Overdue))?;
             }
             let at=match &page {Page::Day(t)|Page::Week(t)|Page::Month(t)=>*t,_=>time::now()};
             next.bind(env,a,&root,"open_week",Action::Navigate(Page::Week(at)))?;
@@ -522,25 +535,26 @@ impl Ui {
                 set_bool(env,&selected,"setSelected",true)?;
             }
             if matches!(page, Page::Drafts | Page::Trash | Page::Mods | Page::Sync | Page::Transfer) {
-                next.bind(env, a, &root, "settings_back", Action::Navigate(Page::Settings))?;
+                next.bind(env, a, &root, "settings_back", Action::Back)?;
             }
             if let Page::Notes(filter,ref query)=page {
                 let active=view(env,a,&root,"nav_notes")?;
                 set_bool(env,&active,"setSelected",true)?;
                 next.notes(env,a,&root,store,filter,query)?;
             } else if let Page::Month(at)=page {
-                next.bind(env,a,&root,"open_settings",Action::Navigate(Page::Settings))?;
+                next.bind(env,a,&root,"open_settings",Action::Push(Page::Settings))?;
                 next.bind(env,a,&root,"calendar_mode",Action::Navigate(Page::Week(at)))?;
                 next.month(env,a,&root,store,at)?;
             } else if let Page::Week(at)=page {
                 next.bind(env,a,&root,"calendar_mode",Action::Navigate(Page::Month(at)))?;
-                next.bind(env,a,&root,"open_settings",Action::Navigate(Page::Settings))?;
+                next.bind(env,a,&root,"open_settings",Action::Push(Page::Settings))?;
                 next.week(env,a,&root,store,at)?;
             } else if page==Page::Categories {
                 next.categories(env,a,&root,store)?;
             } else if matches!(page, Page::Drafts | Page::Trash) {
                 next.editor_lists(env,a,&root,store,page==Page::Trash)?;
             } else if page == Page::Settings {
+                next.bind(env,a,&root,"settings_close",Action::Back)?;
                 next.bind(env,a,&root,"open_import",Action::Push(Page::Import))?;
                 next.bind(env,a,&root,"open_vault",Action::Push(Page::Vault))?;
                 next.bind(env,a,&root,"notify_access",Action::AlertAccess)?;
@@ -554,7 +568,7 @@ impl Ui {
                     ("open_trash", Page::Trash),
                     ("open_drafts", Page::Drafts),
                 ] {
-                    next.bind(env, a, &root, id, Action::Navigate(target))?;
+                    next.bind(env, a, &root, id, Action::Push(target))?;
                 }
                 let start = Start::load(&next.private_dir);
                 for (id, choice) in [("start_today", Start::Today), ("start_inbox", Start::Inbox)] {
@@ -567,7 +581,7 @@ impl Ui {
                     }
                 }
             } else if page == Page::Sync {
-                next.bind(env, a, &root, "data_transfer", Action::Navigate(Page::Transfer))?;
+                next.bind(env, a, &root, "data_transfer", Action::Push(Page::Transfer))?;
                 next.build_sync(env, a, &root, store)?;
             } else if page == Page::Transfer {
                 next.build_transfer(env, a, &root)?;
@@ -708,7 +722,7 @@ impl Ui {
                 let items = if matches!(page,Page::Deadlines(_)|Page::Children(_)|Page::Imported(_)){
                     visible(env,&search,false)?;
                     button_text(env,&switch,"‹  Назад")?;
-                    next.bind(env,a,&root,"archive_switch",Action::Return)?;
+                    next.bind(env,a,&root,"archive_switch",Action::Back)?;
                     if let Page::Deadlines(day)=page{
                         let by_id:std::collections::HashMap<_,_>=tasks.iter().map(|t|(&t.id,t)).collect();
                         let span=time::day(day)?;
@@ -831,7 +845,7 @@ impl Ui {
         store: &Store,
         page: Page,
     ) -> Result<()> {
-        let previous = self.page.clone();
+        let previous = (self.page.clone(),self.position(env)?);
         self.show(env, a, store, page)?;
         self.history.push(previous);
         Ok(())
@@ -844,9 +858,11 @@ impl Ui {
         store: &Store,
     ) -> Result<()> {
         let mut history = self.history.clone();
-        if let Some(page) = history.pop() {
-            self.show(env, a, store, page)?;
+        if let Some((page,position)) = history.pop() {
+            self.show_at(env, a, store, page, position)?;
             self.history = history;
+        } else {
+            self.show(env,a,store,self.start_page())?;
         }
         Ok(())
     }
@@ -1129,6 +1145,7 @@ impl Ui {
     }
 
     pub fn tick(&mut self, env: &mut JNIEnv<'_>, a: &JObject<'_>, store: &mut Store) -> Result<()> {
+        self.restore_scroll(env)?;
         if self.camera.is_some() {
             return self.poll_camera(env,a,store);
         }
@@ -1191,7 +1208,6 @@ impl Ui {
                     let command=command.clone();
                     self.knowledge_command(env,a,store,&command)?;
                 }
-                Action::Return=>self.pop_page(env,a,store)?,
                 Action::Gap(start)=>{
                     let start=*start;
                     let available=store.draft("new")?.is_none();
@@ -1222,7 +1238,7 @@ impl Ui {
                         let message=env.new_string(e.to_string())?;
                         let toast=env.call_static_method("android/widget/Toast","makeText","(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;",&[JValue::Object(a),JValue::Object(&message),JValue::Int(1)])?.l()?;
                         env.call_method(&toast,"show","()V",&[])?;
-                    } else {self.show(env,a,store,self.page.clone())?;}
+                    } else {let position=self.position(env)?; self.show_at(env,a,store,self.page.clone(),position)?;}
                 }
                 Action::SetStart(choice) => {
                     if choice.save(&self.private_dir).is_ok() {
@@ -1262,12 +1278,7 @@ impl Ui {
                 Action::Push(page) => {
                     self.push_page(env, a, store, page.clone())?;
                 }
-                Action::Back => {
-                    let card=self.card.as_mut().ok_or("No task card")?;
-                    if card.checkpoint(env,store,true)? {
-                        self.pop_page(env,a,store)?;
-                    }
-                }
+                Action::Back => self.system_back(env,a,store)?,
                 Action::Discard => {
                     let card=self.card.as_mut().ok_or("No task card")?;
                     let inputs=card.inputs(env)?;

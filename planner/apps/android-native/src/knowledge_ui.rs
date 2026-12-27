@@ -130,7 +130,7 @@ impl Ui {
             a,
             root,
             "open_settings",
-            Action::Navigate(Page::Settings),
+            Action::Push(Page::Settings),
         )?;
         for (key, mode) in [
             ("notes_all", Active),

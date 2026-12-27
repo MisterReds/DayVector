@@ -76,6 +76,9 @@ pub(super) struct Screen {
     work: Option<Rc<Work>>,
 }
 impl Screen {
+    pub(super) fn selected_id(&self) -> Option<i64> {
+        self.chosen.as_ref().map(|r| r.id)
+    }
     pub(super) fn report(r: Receipt) -> Self {
         Self {
             chosen: Some(r),
