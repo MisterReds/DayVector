@@ -148,8 +148,28 @@ const OVERVIEW:&str="Объясни обзор SQLite на языке вопро
 pub struct Prepared {
     pub overview: Option<String>,
     pub size: Size,
+    pub fingerprint: Option<[u8; 32]>,
     counts: Vec<serde_json::Value>,
     blocks: Option<Vec<String>>,
+}
+// Hash exactly what the all-rows reader would send. Headers, row boundaries,
+// end counts and excluded-field markers are part of the stream. No file paths.
+struct ScanHash(ring::digest::Context);
+impl ScanHash {
+    fn new() -> Self {
+        let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+        context.update(b"dayvector/all-rows/v1");
+        Self(context)
+    }
+    fn add(&mut self, text: &str) {
+        self.0.update(&(text.len() as u64).to_be_bytes());
+        self.0.update(text.as_bytes());
+    }
+    fn finish(self) -> [u8; 32] {
+        let mut result = [0; 32];
+        result.copy_from_slice(self.0.finish().as_ref());
+        result
+    }
 }
 impl Size {
     pub fn requests(self) -> usize {
@@ -165,6 +185,7 @@ pub fn estimate(tables: &[&Table], stop: &AtomicBool) -> R<Prepared> {
 }
 fn prepare(tables: &[&Table], stop: &AtomicBool, mut remaining: usize) -> R<Prepared> {
     let mut blocks = Some(Vec::new());
+    let mut hash = ScanHash::new();
     let mut counts = vec![];
     let mut room = 24000;
     let size = walk(
@@ -186,6 +207,7 @@ fn prepare(tables: &[&Table], stop: &AtomicBool, mut remaining: usize) -> R<Prep
             counts.push(fact);
         },
         |_, text| {
+            hash.add(text);
             if text.len() > remaining {
                 blocks = None;
             } else if let Some(b) = &mut blocks {
@@ -198,6 +220,7 @@ fn prepare(tables: &[&Table], stop: &AtomicBool, mut remaining: usize) -> R<Prep
     check(stop)?;
     Ok(Prepared {
         overview: None,
+        fingerprint: Some(hash.finish()),
         size,
         counts,
         blocks,
@@ -215,8 +238,20 @@ pub fn stage(tables: &[&Table], prepared: &Prepared, order: &Order, stop: &Atomi
         for (i, chunk) in blocks.iter().enumerate() {
             save(i + 1, chunk)?;
         }
-    } else if walk(tables, stop, |_, _, _, _| {}, save)? != prepared.size {
-        return Err("Объём изменился. Повтори проверку базы.");
+    } else {
+        let mut hash = ScanHash::new();
+        let size = walk(
+            tables,
+            stop,
+            |_, _, _, _| {},
+            |i, text| {
+                hash.add(text);
+                save(i, text)
+            },
+        )?;
+        if size != prepared.size || prepared.fingerprint != Some(hash.finish()) {
+            return Err("Данные изменились. Повтори проверку базы.");
+        }
     }
     check(stop)?;
     order.write("counts", &json!(prepared.counts).to_string())
@@ -425,6 +460,7 @@ mod tests {
             "model".into(),
             prepared.size,
             wal,
+            prepared.fingerprint,
         );
         let result = vault
             .create(req, |o| stage(tables, prepared, o, stop))
@@ -668,6 +704,8 @@ mod tests {
         let slow = prepare(&tables, &stop, 1).unwrap();
         assert!(fast.blocks.is_some() && slow.blocks.is_none());
         assert_eq!(fast.size, slow.size);
+        assert!(fast.fingerprint.is_some());
+        assert_eq!(fast.fingerprint, slow.fingerprint);
         let check_run = |p: &Prepared| {
             run(
                 &tables,
@@ -686,6 +724,38 @@ mod tests {
             .unwrap()
         };
         assert_eq!(check_run(&fast), check_run(&slow));
+    }
+    #[test]
+    fn changed_row_of_identical_length_is_never_reused_or_sent_as_verified() {
+        let document = |name: &str| {
+            let db = rusqlite::Connection::open_in_memory().unwrap();
+            db.execute_batch("CREATE TABLE tasks(title TEXT)").unwrap();
+            db.execute("INSERT INTO tasks VALUES (?)", [name]).unwrap();
+            Document::new(
+                "tasks.sqlite",
+                "",
+                db.serialize(rusqlite::MAIN_DB).unwrap().to_vec(),
+            )
+            .unwrap()
+        };
+        let a = document("Paris");
+        let b = document("Minsk");
+        let a = a.tables().collect::<Vec<_>>();
+        let b = b.tables().collect::<Vec<_>>();
+        let stop = AtomicBool::new(false);
+        let original = prepare(&a, &stop, 0).unwrap();
+        let other = estimate(&b, &stop).unwrap();
+        assert_eq!(original.size, other.size);
+        assert_ne!(original.fingerprint, other.fingerprint);
+        assert!(run(
+            &b,
+            &original,
+            false,
+            &stop,
+            |_| {},
+            |_, _| panic!("unexpected request")
+        )
+        .is_err());
     }
     #[test]
     fn small_tables_use_just_one_request() {

@@ -26,21 +26,34 @@ pub struct Request {
     pub model: String,
     pub size: Size,
     pub wal: bool,
+    #[serde(default)]
+    fingerprint: Option<[u8; 32]>,
     created: u64,
 }
 impl Request {
-    pub fn new(title: String, question: String, model: String, size: Size, wal: bool) -> Self {
+    pub fn new(
+        title: String,
+        question: String,
+        model: String,
+        size: Size,
+        wal: bool,
+        fingerprint: Option<[u8; 32]>,
+    ) -> Self {
         Self {
             title,
             question,
             model,
             size,
             wal,
+            fingerprint,
             created: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64,
         }
+    }
+    pub fn created_at(&self) -> i64 {
+        (self.created / 1000) as i64
     }
 }
 #[derive(Clone)]
@@ -55,6 +68,31 @@ pub struct Card {
     recovery: bool,
 }
 impl Card {
+    // Input is newest first from a single unlocked account. Prefer a complete
+    // result to a paused duplicate, even if that duplicate is newer.
+    pub fn matching(
+        cards: &[Card],
+        fingerprint: Option<[u8; 32]>,
+        size: Size,
+        question: &str,
+        model: &str,
+        wal: bool,
+    ) -> Option<usize> {
+        let hash = fingerprint?;
+        cards
+            .iter()
+            .enumerate()
+            .filter(|(_, card)| {
+                let req = &card.request;
+                req.fingerprint == Some(hash)
+                    && req.size == size
+                    && req.question == question
+                    && req.model == model
+                    && req.wal == wal
+            })
+            .min_by_key(|(_, card)| !card.finished)
+            .map(|(i, _)| i)
+    }
     pub fn status(&self) -> String {
         if self.finished {
             return "Готово".into();
@@ -332,12 +370,55 @@ mod tests {
                 rows: 2,
             },
             false,
+            None,
         )
     }
     fn fill(order: &Order) -> R<()> {
         order.write("counts", "[]")?;
         order.write("input-1", "first")?;
         order.write("input-2", "second")
+    }
+    #[test]
+    fn match_is_scoped_to_identical_data_and_parameters_and_survives_reopen() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let v = Vault::open(&root, &[3; 32]).unwrap();
+        let mut legacy = serde_json::to_value(request()).unwrap();
+        legacy.as_object_mut().unwrap().remove("fingerprint");
+        let mut req: Request = serde_json::from_value(legacy).unwrap();
+        assert!(req.fingerprint.is_none());
+        assert!(req.created_at() > 0);
+        let size = req.size;
+        v.create(req.clone(), fill).unwrap();
+        let matches =
+            |cards: &[Card]| Card::matching(cards, Some([7; 32]), size, "question", "model", false);
+        assert_eq!(matches(&v.list().unwrap()), None);
+        req.fingerprint = Some([7; 32]);
+        let first = v.create(req.clone(), fill).unwrap();
+        first.write("map-1", "done").unwrap();
+        let cards = Vault::open(&root, &[3; 32]).unwrap().list().unwrap();
+        let matched = &cards[matches(&cards).unwrap()];
+        assert!(!matched.finished);
+        assert_eq!(matched.ready, 1);
+        for (digest, q, m, wal) in [
+            (None, "question", "model", false),
+            (Some([8; 32]), "question", "model", false),
+            (Some([7; 32]), "changed", "model", false),
+            (Some([7; 32]), "question", "different", false),
+            (Some([7; 32]), "question", "model", true),
+        ] {
+            assert!(Card::matching(&cards, digest, size, q, m, wal).is_none());
+        }
+        first.write("answer", "ready").unwrap();
+        req.created += 1234;
+        let second = v.create(req, fill).unwrap();
+        let cards = v.list().unwrap();
+        assert_eq!(cards[0].id, second.id);
+        assert_eq!(cards[matches(&cards).unwrap()].id, first.id);
+        assert!(Vault::open(&root, &[4; 32]).unwrap().list().is_err());
+        v.delete(first.id).unwrap();
+        v.delete(second.id).unwrap();
+        assert!(matches(&v.list().unwrap()).is_none());
+        fs::remove_dir_all(&root).unwrap();
     }
     #[test]
     fn either_completed_half_survives_reopen_and_final_failure() {

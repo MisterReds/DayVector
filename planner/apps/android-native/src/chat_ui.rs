@@ -52,6 +52,7 @@ pub(super) enum Command {
     Overview,
     SaveText,
     Estimate,
+    FreshAnalysis,
     Analyze,
     Orders,
     Detail(usize),
@@ -94,6 +95,7 @@ enum Panel {
     Models,
     Settings,
     ConfirmAnalysis,
+    Existing(usize),
     Orders,
     Detail(usize),
     ConfirmDelete(usize),
@@ -166,7 +168,7 @@ pub(super) struct Views {
 enum Outcome {
     Import(Batch),
     Imported(Option<Receipt>),
-    Estimate(Prepared),
+    Estimate(Prepared, Vec<assignments::Card>),
     Saved(String),
     Attached(Arc<crate::document::Document>, String),
     Models(String, Vec<(String, String)>),
@@ -219,6 +221,7 @@ pub(super) struct Assistant {
     restored: bool,
     orders: Vec<assignments::Card>,
     report: String,
+    matching_resume: Option<Uuid>,
 }
 impl Assistant {
     pub(super) fn day_label(&self) -> Option<&'static str> {
@@ -647,10 +650,17 @@ impl Assistant {
                         let tables = doc.tables().collect::<Vec<_>>();
                         if cmd == Command::Overview {
                             let wal=doc.archive.as_ref().is_some_and(|a|a.wal);
-                            return full_analysis::overview(&tables,wal,&stop).map(Outcome::Estimate);
+                            return full_analysis::overview(&tables,wal,&stop).map(|p| Outcome::Estimate(p,Vec::new()));
                         }
                         if cmd == Command::Estimate {
-                            return full_analysis::estimate(&tables, &stop).map(Outcome::Estimate);
+                            let prepared = full_analysis::estimate(&tables, &stop)?;
+                            let cards = if path.with_file_name(assignments::ROOT).is_dir() {
+                                let _guard = ACCESS.lock().map_err(|_| STORAGE)?;
+                                let mut env = vm.attach_current_thread().map_err(|_| STORAGE)?;
+                                let profile = load(&mut env,&path)?;
+                                orders(&mut env,&path,&profile)?.list()?
+                            } else { Vec::new() };
+                            return Ok(Outcome::Estimate(prepared,cards));
                         }
                         let resolver = resolver.as_ref().ok_or(STORAGE)?;
                         let mut env = vm.attach_current_thread().map_err(|_| STORAGE)?;
@@ -738,7 +748,7 @@ impl Assistant {
                             let doc=file.as_deref().ok_or("Выбери базу.")?;
                             let prepared=prepared.as_deref().ok_or("Повтори проверку базы.")?;
                             let title=if prepared.overview.is_some(){format!("Обзор · {}",doc.label)}else{doc.label.clone()};
-                            let req=Request::new(title,question.clone(),model.clone().ok_or("Выбери модель.")?,prepared.size,doc.archive.as_ref().is_some_and(|a|a.wal));
+                            let req=Request::new(title,question.clone(),model.clone().ok_or("Выбери модель.")?,prepared.size,doc.archive.as_ref().is_some_and(|a|a.wal),prepared.fingerprint);
                             let tables=doc.tables().collect::<Vec<_>>();
                             vault.create(req,|o|full_analysis::stage(&tables,prepared,o,&stop))?
                         })
@@ -919,11 +929,19 @@ impl Assistant {
                 .and_then(|memo|Proposal::restore(memo).ok());
         }
     }
+    fn turn_label(&self, draft:&Draft, command:Command) -> String {
+        if let Command::Resume(id)=command {
+            if let Some(card)=self.orders.iter().find(|c|c.id==id) {
+                return card.request.title.clone();
+            }
+        }
+        draft.caption()
+    }
     fn pending_turn(&self) -> Option<Turn> {
         self.pending.as_ref().map(|q| Turn {
             plan:None,
             question: q.text.clone(),
-            caption: q.caption(),
+            caption: self.job.as_ref().map_or_else(||q.caption(),|j| self.turn_label(q,j.command)),
             answer: if self.partial.is_empty() {
                 let elapsed=self.job.as_ref().map_or(0,|j|j.started.elapsed().as_secs());
                 format!("Жду ответ · {}",crate::dictation::clock(elapsed))
@@ -986,6 +1004,7 @@ impl Views {
         let action = match self.panel {
             Panel::Detail(i) if !s.orders[i].finished && !busy => "Продолжить",
             Panel::ConfirmDelete(_) if !busy => "Удалить",
+            Panel::Existing(i) if !busy => if s.orders[i].finished { "Открыть ответ" } else { "Открыть поручение" },
             Panel::ConfirmAnalysis if busy => "",
             Panel::ConfirmAnalysis if s.prepared.as_ref().is_some_and(|p| p.overview.is_some()) => {
                 if ready {
@@ -1079,6 +1098,7 @@ impl Views {
             ("chat_more", feed && !busy),
             ("chat_usage", settings && s.active),
             ("chat_logout", settings && s.active),
+            ("chat_fresh", matches!(self.panel, Panel::Existing(_)) && !busy),
             ("chat_action", !action.is_empty() && !(typing && !busy)),
             ("chat_status", !s.status.is_empty()),
             (
@@ -1390,6 +1410,7 @@ impl Ui {
             ("chat_model", Model),
             ("chat_back", Back),
             ("chat_more", More),
+            ("chat_fresh", FreshAnalysis),
             ("chat_action", Action),
             ("chat_preview", Add),
             ("chat_remove", Remove),
@@ -1452,7 +1473,12 @@ impl Ui {
         if panel != Panel::ConfirmImport {
             s.batch = None;
         }
-        if panel != Panel::ConfirmAnalysis {
+        s.matching_resume = match (v.panel,panel) {
+            (Panel::Existing(i),Panel::Detail(j)) if i==j => Some(s.orders[i].id),
+            (Panel::Detail(_),Panel::ConfirmDelete(_)) | (Panel::ConfirmDelete(_),Panel::Detail(_)) => s.matching_resume,
+            _=>None,
+        };
+        if !matches!(panel, Panel::ConfirmAnalysis | Panel::Existing(_)) {
             s.prepared = None;
         }
         let root = v.root.as_obj();
@@ -1506,7 +1532,8 @@ impl Ui {
                         let title=card.request.title.lines().next().unwrap_or("SQLite");
                         let excerpt=card.request.question.split_whitespace().collect::<Vec<_>>().join(" ");
                         let short=if excerpt.chars().count()>47{format!("{}…",excerpt.chars().take(46).collect::<String>())}else{excerpt};
-                        button_text(env,&b,&format!("{}\n{title}\n{short}",card.status()))?;
+                        let date=time::short_date(card.request.created_at())?;
+                        button_text(env,&b,&format!("{}\n{date}\n{title}\n{short}",card.status()))?;
                         add(env,&list,&b)?;
                         self.clicks.push(Click{button:env.new_global_ref(b)?,action:Action::Chat(Command::Detail(i))});
                         Ok(())
@@ -1516,7 +1543,7 @@ impl Ui {
             }
             Panel::Detail(i)=>{
                 let card=&s.orders[i];
-                info=card.details();
+                info=format!("{}\n{}",time::short_date(card.request.created_at())?,card.details());
                 if card.finished{info.push_str("\n\n");info.push_str(&s.report);}
                 (if card.finished{"Результат"}else{"Продолжить разбор?"},info.as_str())
             }
@@ -1529,6 +1556,13 @@ impl Ui {
                 info=format!("Доступно таблиц {count}. Файл останется в Загрузки/DayVector без шифрования. В OpenAI ничего не отправляется.\n\nTXT для чтения и поиска\nВсе строки доступных таблиц. Скрытые поля и двоичные данные исключены.\n\nJSON для переноса данных\nВсе обычные столбцы, включая двоичные данные и скрытые поля. Может содержать пароли. После сохранения подключу JSON к чату. При отправке вопроса OpenAI получит структуру и результаты запросов без скрытых полей.");
                 if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
                 ("Сохранить в файл",info.as_str())
+            }
+            Panel::Existing(i)=>{
+                let card=&s.orders[i];
+                let request=&card.request;
+                let tip=if card.finished {"Можно открыть ответ без нового запроса к ИИ."}else{"Проверь оставшийся объём и продолжи с сохранённого места."};
+                info=format!("{}\n{} · {}\n\nДанные для разбора и вопрос совпадают. {tip}\n\n{}",card.status(),time::short_date(request.created_at())?,request.model,request.question);
+                ("Такой разбор уже есть",info.as_str())
             }
             Panel::ConfirmAnalysis if s.prepared.as_ref().is_some_and(|p|p.overview.is_some())=>{
                 let report=s.prepared.as_ref().and_then(|p|p.overview.as_deref()).unwrap_or_default();
@@ -1697,7 +1731,11 @@ impl Ui {
                 .as_ref()
                 .is_some_and(|d| d.tables().next().is_some())
             && planner_local_store::task_import::is_transfer(&s.draft.text);
-        let c = if requested_import { Import } else { c };
+        let c = match (c, v.panel) {
+            (Action, Panel::Existing(i)) => Detail(i),
+            _ if requested_import => Import,
+            _ => c,
+        };
         if c == Back {
             if let Panel::ConfirmDelete(i) = v.panel {
                 return self.panel(env, a, store, Panel::Detail(i));
@@ -1745,6 +1783,11 @@ impl Ui {
                     self.camera=Some(super::camera_ui::Screen::open(env,a,replacing)?);
                 }
                 return Ok(());
+            }
+            FreshAnalysis => {
+                if matches!(v.panel, Panel::Existing(_)) {
+                    return self.panel(env, a, store, Panel::ConfirmAnalysis);
+                }
             }
             Orders => {
                 dawn::hide_keyboard(env, a)?;
@@ -1882,7 +1925,12 @@ impl Ui {
                     Panel::Detail(i) if !s.orders[i].finished => {
                         let card = &s.orders[i];
                         let question = card.request.question.clone();
+                        let consume = s.matching_resume==Some(card.id) && s.draft.text.trim()==question;
                         if s.begin(env, a, path, Resume(card.id), String::new()) {
+                            if consume {
+                                s.draft.text.clear();
+                                v.replace(env,s)?;
+                            }
                             s.proposal = None;
                             s.pending = Some(Draft {
                                 text: question,
@@ -2324,9 +2372,20 @@ impl Ui {
                     return self.panel(env, a, store, Panel::ConfirmImport);
                 }
             }
-            Ok(Outcome::Estimate(size)) => {
+            Ok(Outcome::Estimate(prepared, cards)) => {
                 if views.is_some() {
-                    s.prepared = Some(Arc::new(size));
+                    let question=s.draft.text.trim();
+                    let question=if question.is_empty(){FULL_DEFAULT}else{question};
+                    let wal=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()).is_some_and(|a|a.wal);
+                    let existing=s.catalog.current().and_then(|model| {
+                        assignments::Card::matching(&cards,prepared.fingerprint,prepared.size,question,&model.0,wal)
+                    });
+                    s.prepared = Some(Arc::new(prepared));
+                    if let Some(i)=existing {
+                        s.report.clear();
+                        s.orders=cards;
+                        return self.panel(env,a,store,Panel::Existing(i));
+                    }
                     return self.panel(env, a, store, Panel::ConfirmAnalysis);
                 }
             }
@@ -2358,7 +2417,7 @@ impl Ui {
                     };
                     s.history.push(Turn {
                         plan,
-                        caption: q.caption(),
+                        caption: s.turn_label(&q,cmd),
                         question: q.text,
                         answer,
                     });

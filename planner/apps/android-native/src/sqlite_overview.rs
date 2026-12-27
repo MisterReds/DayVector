@@ -149,6 +149,7 @@ pub fn overview(tables: &[&Table], wal: bool, stop: &AtomicBool) -> R<Prepared> 
         return Err("Слишком много таблиц для обзора. Выбери одну базу.");
     }
     Ok(Prepared {
+        fingerprint: None,
         size: Size {
             rows,
             parts: 1,
