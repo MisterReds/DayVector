@@ -12,7 +12,7 @@ pub mod sqlite_preview;
 mod assistant;
 mod plan_log;
 pub use plan_log::PlanDecision;
-pub use assistant::ChatTask;
+pub use assistant::{ChatCard, ChatTask};
 mod knowledge;
 pub use knowledge::{Entry,EntryText,EntryFilter};
 mod planning;

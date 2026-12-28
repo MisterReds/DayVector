@@ -18,6 +18,10 @@ pub struct ModelList {
     selected: String,
 }
 impl ModelList {
+    #[cfg(target_os = "android")]
+    pub fn account(&self) -> &str {
+        &self.owner
+    }
     pub fn decode(data: &str, owner: &str) -> Option<Self> {
         let list: Self = serde_json::from_str(data).ok()?;
         if owner.is_empty()

@@ -46,19 +46,13 @@ impl Views {
             keyboard,
         };
         let tiny = height < 260;
-        let width = (w as f32 / density) as i32;
-        let side = height < 360 && width > 530 && !tiny;
-        for (name, horizontal) in [("chat_composer", tiny), ("chat_file_section", side)] {
-            let el = view(env, a, root, name)?;
-            int(env, &el, "setOrientation", i32::from(!horizontal))?;
-        }
+        let composer = view(env, a, root, "chat_composer")?;
+        int(env, &composer, "setOrientation", i32::from(!tiny))?;
         // Do not replace the EditText on resize. It owns the IME composition,
         // selection, scroll and speech insertion point.
         let fill = (-1, 0.);
         for (id, (size, weight)) in [
             ("chat_file_section", if tiny { (0, 0.66) } else { fill }),
-            ("chat_file_bar", if side { (0, 0.9) } else { fill }),
-            ("chat_db_tools", if side { (0, 1.1) } else { fill }),
             ("chat_draft", if tiny { (0, 1.) } else { fill }),
             ("chat_buttons", if tiny { (-2, 0.) } else { fill }),
             (

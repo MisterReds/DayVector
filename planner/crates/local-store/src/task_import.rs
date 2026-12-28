@@ -5,6 +5,7 @@ mod fields;
 #[path = "task_import_history.rs"]
 mod history;
 use super::{sqlite_preview::Table, Labels, PlanningEdit, Store};
+pub use fields::ColumnMap;
 use fields::*;
 pub use history::{Receipt, RECEIPTS_PER_PAGE};
 use planner_domain::{CardDraft, TimeSpan, Title};
@@ -314,6 +315,35 @@ impl Batch {
     pub fn prepare_local(tables: &[&Table], stop: &AtomicBool, local: LocalTime) -> R<Self> {
         let t = choose(tables)?;
         let m = Mapping::new(t)?;
+        Self::scan(tables, t, m, stop, local)
+    }
+
+    pub fn prepare_mapped(
+        tables: &[&Table],
+        hint: &ColumnMap,
+        stop: &AtomicBool,
+        local: LocalTime,
+    ) -> R<Self> {
+        let t = hint
+            .table
+            .checked_sub(1)
+            .and_then(|i| tables.get(i))
+            .ok_or("Нет такой таблицы в выбранном файле.")?;
+        let m = Mapping::from_columns(t, hint)?;
+        let mut b = Self::scan(tables, t, m, stop, local)?;
+        b.preview = format!(
+            "Поля выбрал агент. Проверь примеры и названия столбцов ниже.\n\n{}",
+            b.preview
+        );
+        Ok(b)
+    }
+    fn scan(
+        tables: &[&Table],
+        t: &Table,
+        m: Mapping,
+        stop: &AtomicBool,
+        local: LocalTime,
+    ) -> R<Self> {
         let links = Relations::read(tables, t, &m, stop)?;
         let mut stats = Stats {
             dropped_tags: links.missing_tags,
@@ -372,6 +402,7 @@ impl Batch {
         let tags = rows.iter().filter(|r| !r.labels.tags.is_empty()).count();
         let skipped = stats.deleted + stats.invalid;
         let mut preview=format!("{} · строк {total}\nОткрытых {} · завершённых {closed}\nПропущено {skipped} · в том числе удалённых {}\n\nПодзадачи {children} · сроки {due}\nБлоки времени {blocks}\nС проектом {projects} · с тегами {tags}\n",t.name,rows.len()-closed,stats.deleted);
+        preview.push_str("\nПереносим задачи. История событий, напоминания, файлы и настройки останутся в источнике. Существующие задачи не меняются.\n");
         let done = m.done.or(m.done_time).or(m.status);
         if done.is_none() {
             preview.push_str("\nСтатус не найден. Задачи будут открытыми.\n");
@@ -405,6 +436,7 @@ impl Batch {
             label(m.deleted.or(m.deleted_time))
         ));
         for (caption, i) in [
+            ("Идентификатор", m.id),
             ("Срок", m.due),
             ("Начало", m.start),
             ("Конец", m.end),
@@ -423,7 +455,7 @@ impl Batch {
         if due > 0 {
             preview.push_str("\nСрок без времени — 23:59 на телефоне.");
         }
-        preview.push_str("\n\nСовпадения по названию и описанию пропустим. Существующие задачи останутся прежними. Уведомления, файлы и история событий не переносятся. Если подключён домашний сервер, новые задачи попадут в очередь.");
+        preview.push_str("\n\nСовпадения по названию и описанию пропустим. Если подключён домашний сервер, новые задачи попадут в очередь.");
         Ok(Self {
             source: t.name.clone(),
             rows,
@@ -435,7 +467,7 @@ impl Batch {
             preview,
         })
     }
-    fn match_ids(&self, tx: &rusqlite::Connection) -> R<Matches> {
+    fn match_ids(&self, tx: &rusqlite::Connection, visible_only: bool) -> R<Matches> {
         let mut existing = HashMap::new();
         let hidden = {
             let mut q = tx.prepare("SELECT id FROM hidden_tasks").map_err(|_| ERR)?;
@@ -447,6 +479,9 @@ impl Batch {
                 .map_err(|_| ERR)?
         };
         for t in super::read_tasks(tx).map_err(|_| ERR)? {
+            if visible_only && hidden.contains(&t.id) {
+                continue;
+            }
             existing
                 .entry((t.title, t.body_md))
                 .or_insert_with(VecDeque::new)
@@ -466,6 +501,15 @@ impl Batch {
         }
         Ok(matched)
     }
+    /// Opt-in agent comparison. Keep private IDs, task bodies and all
+    /// information about the trash local. Existing duplicate rows match 1:1.
+    pub fn compare_visible(&self, store: &Store) -> R<Value> {
+        let tx = store.0.unchecked_transaction().map_err(|_| ERR)?;
+        let matches = self.match_ids(&tx, true)?.iter().flatten().count();
+        Ok(
+            serde_json::json!({"visible_matches":matches,"no_visible_match":self.len()-matches,"rule":"Exact title and description, one visible task per source row. Not a prediction of newly inserted tasks."}),
+        )
+    }
     /// Attach the exact local matches to the review. Reject a changed decision
     /// at commit time, including a parent moved to trash during the preview.
     pub fn compare(mut self, store: &Store) -> R<Self> {
@@ -480,7 +524,7 @@ impl Batch {
             self.preview = format!("{state} · {}.\n\n{}", r.added, self.preview);
             return Ok(self);
         }
-        let ids = self.match_ids(&tx)?;
+        let ids = self.match_ids(&tx, false)?;
         let existing = ids.iter().flatten().count();
         let add = self.rows.len() - existing;
         let hidden = ids.iter().flatten().filter(|(_, v)| *v).count();
@@ -509,6 +553,19 @@ impl Batch {
             m.iter().filter(|x| x.is_none()).count()
         })
     }
+    /// Counts only, without names, row contents or planner IDs. Source counts
+    /// stay distinct from matches in the user's private planner.
+    pub fn totals(&self) -> Value {
+        serde_json::json!({
+            "tasks": self.rows.len(), "skipped":self.skipped,
+            "done":self.rows.iter().filter(|r|r.done).count(),
+            "children":self.rows.iter().filter(|r|r.parent.is_some()).count(),
+            "deadlines":self.rows.iter().filter(|r|r.deadline.is_some()).count(),
+            "time_blocks":self.rows.iter().filter(|r|r.block.is_some()).count(),
+            "with_project":self.rows.iter().filter(|r|!r.labels.project.is_empty()).count(),
+            "with_tags":self.rows.iter().filter(|r|!r.labels.tags.is_empty()).count()
+        })
+    }
     pub fn len(&self) -> usize {
         self.rows.len()
     }
@@ -529,7 +586,7 @@ impl Batch {
         if self.previous.is_some() {
             return Err("Прошлый перенос изменился. Проверь файл заново.");
         }
-        let matched = self.match_ids(&tx)?;
+        let matched = self.match_ids(&tx, false)?;
         if self
             .expected
             .as_ref()
@@ -638,25 +695,107 @@ fn insert_local(
     Ok(id)
 }
 
+/// An offline shortcut for explicit, single-purpose transfers. Everything
+/// ambiguous or multi-step remains available to the agent's tool loop.
 pub fn is_transfer(text: &str) -> bool {
-    let s = text.to_lowercase().replace('ё', "е");
+    let s = text
+        .to_lowercase()
+        .replace('ё', "е")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let has = |parts: &[&str]| parts.iter().any(|v| s.contains(v));
-    if !has(&["задач", "дела", "задачу"])
-        || !has(&[
-            "перенес",
-            "перенос",
-            "импортир",
-            "импорт ",
-            "перетащ",
-            "скопир",
-            "загрузи",
-            "добавь",
-            "перетащи",
-        ])
+    let mut words = s.split(|c: char| !c.is_alphanumeric());
+    if words.clone().any(|w| {
+        matches!(
+            w,
+            "не" | "задачу" | "задачку" | "одну" | "некоторые" | "частично" | "если"
+        )
+    }) {
+        return false;
+    }
+    let explicit = words.any(|word| {
+        matches!(
+            word,
+            "перенеси"
+                | "перенесите"
+                | "перенести"
+                | "импортируй"
+                | "импортируйте"
+                | "импортировать"
+                | "перетащи"
+                | "скопируй"
+                | "загрузи"
+                | "добавь"
+        )
+    });
+    let file = has(&[
+        "баз",
+        "из бд",
+        "из архива",
+        "файла",
+        "json",
+        "sqlite",
+        "выгрузк",
+        "бэкап",
+        "бекап",
+        "резервной копии",
+        "импортируй бд",
+    ]);
+    if !(explicit || s.starts_with("импорт "))
+        || !(has(&["задач", "дела"]) || file && has(&["все", "импортир", "всю базу", "целиком"]))
     {
         return false;
     }
     if has(&[
+        "спланир",
+        "запланир",
+        "распредели",
+        "подбери",
+        "найди ",
+        "сверь",
+        "сравни",
+        "разбери",
+        "потом ",
+        "следом ",
+        "сначала ",
+        "по времени",
+        "выдели",
+        "завершенн",
+        "напомни",
+        "и распланир",
+        "и создай",
+        "и составь",
+        " и затем",
+        "а потом",
+        "далее",
+        "затем",
+        "проверь",
+        "проанализир",
+        "расскажи",
+        "покажи",
+        "сколько",
+        "объясни",
+        "почему",
+        "можно ли",
+        "что будет",
+        "получилось",
+        "не удалось",
+        "не получилось",
+        "ошибк",
+        "помоги",
+        "нельзя",
+        "незаверш",
+        "невыполн",
+        "открыты",
+        "просрочен",
+        "выполнен",
+        "сегодняшн",
+        "важны",
+        "приоритет",
+        "по тег",
+        "с тег",
+        "за месяц",
         "не перен",
         "не импорт",
         "как ",
@@ -689,6 +828,10 @@ pub fn is_transfer(text: &str) -> bool {
         "сюда",
         "из базы",
         "из этой базы",
+        "из моей базы",
+        "из резервной копии",
+        "из выгрузки",
+        "всю базу",
         "из бд",
         "из файла",
         "из этого файла",
@@ -766,5 +909,15 @@ mod tests {
         assert!(is_transfer("Все задачи перенести сюда."));
         assert!(!is_transfer("Как перенести задачи?"));
         assert!(!is_transfer("Не переноси задачи"));
+        for prompt in [
+            "Перенеси из базы все задачи и спланируй мой день",
+            "Перенеси задачи из этой базы, затем найди среди них незавершённые",
+            "Сверь мои дела и перенеси задачи из базы",
+            "Перенеси задачи из базы и напомни о встрече",
+            "Покажи, как импортировать базу",
+            "Перенеси только завершенные задачи сюда",
+        ] {
+            assert!(!is_transfer(prompt), "{prompt}");
+        }
     }
 }

@@ -18,6 +18,20 @@ mod startup;
 mod chat;
 
 #[cfg(any(target_os = "android", test))]
+mod agent;
+
+#[cfg(any(target_os = "android", test))]
+mod markup;
+
+#[cfg(target_os = "android")]
+use android::time;
+#[cfg(all(not(target_os="android"),test))]
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+#[cfg(all(not(target_os="android"),test))]
+#[allow(dead_code)]
+mod time;
+
+#[cfg(any(target_os = "android", test))]
 mod conversation;
 #[cfg(any(target_os = "android", test))]
 mod context_picker;

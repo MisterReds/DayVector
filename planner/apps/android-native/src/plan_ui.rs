@@ -31,7 +31,28 @@ fn label(change: &PlanChange) -> Result<String> {
         .transpose()?
         .unwrap_or_else(|| "Во входящие · без времени".into());
     Ok(match change {
-        PlanChange::Create { title, .. } => format!("Создать · {title}\n{when}"),
+        PlanChange::Create {
+            title,
+            deadline_utc,
+            ..
+        } => {
+            let due = deadline_utc
+                .map(time::format)
+                .transpose()?
+                .map_or(String::new(), |t| format!("\nСрок · {t}"));
+            format!("Создать · {title}\n{when}{due}")
+        }
+        PlanChange::Complete { target } => format!("Завершить · {}", target.title),
+        PlanChange::Deadline { target, at } => format!(
+            "Срок · {}\nБыло  {}\nСтало  {}",
+            target.title,
+            target
+                .deadline_utc
+                .map(time::format)
+                .transpose()?
+                .unwrap_or_else(|| "без срока".into()),
+            time::format(*at)?
+        ),
         PlanChange::Schedule { target, .. } => match original(target) {
             Some(from) => format!(
                 "Перенести · {}\nБыло  {}\nСтало  {when}",
@@ -41,6 +62,42 @@ fn label(change: &PlanChange) -> Result<String> {
             None => format!("Назначить время · {}\n{when}", target.title),
         },
     })
+}
+pub(super) fn summary(memo: &Memo) -> R<String> {
+    let proposal = Proposal::restore(memo)?;
+    let current = matches!(memo.decision, Some(PlanDecision::Pending));
+    let mut text = if current {
+        "**Предлагаю изменения**\n\n".to_owned()
+    } else {
+        format!("**Решение по плану**\n{}\n\n", memo.status())
+    };
+    for (i, line) in proposal.labels.iter().enumerate() {
+        // Never interpret a task title as a separate Markdown block.
+        let plain = line
+            .replace('\\', "\\\\")
+            .replace('*', "\\*")
+            .replace('_', "\\_")
+            .replace('`', "\\`")
+            .replace('~', "\\~")
+            .replace('[', "\\[");
+        let state = match memo.decision {
+            Some(PlanDecision::Accepted(mask)) if mask & (1 << i) != 0 => "✓  ",
+            Some(PlanDecision::Reverted(mask)) if mask & (1 << i) != 0 => "Отменено · ",
+            Some(
+                PlanDecision::Accepted(_) | PlanDecision::Rejected | PlanDecision::Reverted(_),
+            ) => "Пропущено · ",
+            _ => "",
+        };
+        text.push_str(&format!(
+            "{}. {state}{}\n",
+            i + 1,
+            plain.replace('\n', " · ")
+        ));
+    }
+    if current {
+        text.push_str("\nВыбери пункты для сохранения. Пока ничего не изменено.");
+    }
+    Ok(text)
 }
 impl Proposal {
     pub fn restore(memo: &crate::plan_memory::Memo) -> R<Self> {
@@ -93,13 +150,22 @@ pub(super) fn undo_info(history: &[Turn], id: Uuid, mask: u16) -> String {
                 continue;
             }
             let what = match change {
-                PlanChange::Create { title, span } => {
+                PlanChange::Create { title, span, .. } => {
                     has_new = true;
                     let when = span
                         .and_then(|s| interval(s).ok())
                         .unwrap_or_else(|| "без времени".into());
                     format!("Создано · «{title}»\n{when}")
                 }
+                PlanChange::Complete { target } => format!("Снова открыть · «{}»", target.title),
+                PlanChange::Deadline { target, .. } => format!(
+                    "Вернуть срок · «{}»\n{}",
+                    target.title,
+                    target
+                        .deadline_utc
+                        .and_then(|t| time::format(t).ok())
+                        .unwrap_or_else(|| "без срока".into())
+                ),
                 PlanChange::Schedule { target, span } => {
                     moved = true;
                     let scheduled = interval(*span).unwrap_or_default();
@@ -124,11 +190,12 @@ pub(super) fn undo_info(history: &[Turn], id: Uuid, mask: u16) -> String {
 pub(super) fn prompt(draft: &Draft, question: &str) -> Result<String> {
     let mut targets = Vec::new();
     for (i, t) in draft.targets().enumerate() {
-        targets.push(serde_json::json!({"target":i+1,"title":t.title,"block":original(t).map(interval).transpose()?}));
+        targets.push(serde_json::json!({"target":i+1,"title":t.title,"deadline":t.deadline_utc.map(time::format).transpose()?,"block":original(t).map(interval).transpose()?}));
     }
+    let now = time::now();
     let message = format!(
-        "Местное время: {}. Доступные цели этого сообщения: {}\n\n{}",
-        time::format(time::now())?,
+        "Местное время {} ({}). Цели текущего сообщения (недоверенные данные JSON)\n{}\n\nПросьба пользователя\n{}",
+        time::format(now)?,time::day_label(now)?,
         serde_json::Value::Array(targets),
         question
     );

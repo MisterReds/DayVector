@@ -63,6 +63,16 @@ fn read(r: &Row<'_>) -> rusqlite::Result<Entry> {
 }
 
 impl Store {
+    /// Scope previously generated replies to the current set of shared notes.
+    /// The list never leaves the device. No body or title is read here.
+    pub fn shared_note_revisions(&self) -> StoreResult<Vec<(String, i64)>> {
+        let mut q = self.0.prepare(
+            "SELECT id,revision FROM knowledge WHERE allowed AND NOT archived ORDER BY id",
+        )?;
+        let rows = q.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn entries(&self, filter: EntryFilter, query: &str) -> StoreResult<Vec<Entry>> {
         let mut q=self.0.prepare("SELECT id,revision,kind,title,body,allowed,archived FROM knowledge WHERE archived=?1 AND (?2=0 OR allowed=1) ORDER BY rowid DESC")?;
         let query = query.trim().to_lowercase();

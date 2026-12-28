@@ -15,29 +15,7 @@ type R<T> = std::result::Result<T, &'static str>;
 const STORAGE: &str = "Не удалось открыть хранилище на телефоне.";
 pub(super) fn preview(doc: &Document, stop: &AtomicBool, path: &Path) -> R<Batch> {
     let db = Store::open(path).map_err(|_| STORAGE)?;
-    if let Some(raw) = doc.list_text() {
-        let text = planner_local_store::PortableImport::preview_lines(raw)
-            .map_err(|_| "Не удалось прочитать список. Выбери TXT с одной задачей на строку.")?;
-        let mut batch = Batch::from_list(&text)?.compare(&db)?;
-        batch.preview = format!("{}\n{}", doc.label, batch.preview);
-        return Ok(batch);
-    }
-    let archive = doc
-        .archive
-        .as_ref()
-        .filter(|d| d.database)
-        .ok_or("Выбери TXT, SQLite, ZIP с базой или JSON из меню «В файл» в чате.")?;
-    let mut batch = Batch::prepare_local(&doc.tables().collect::<Vec<_>>(), stop, |s| {
-        time::parse(s).ok().flatten()
-    })?
-    .compare(&db)?;
-    let warnings = if archive.skipped.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n\n", archive.skipped)
-    };
-    batch.preview = format!("{}\n{warnings}{}", doc.label, batch.preview);
-    Ok(batch)
+    crate::agent::preview(doc,stop,&db)
 }
 #[derive(Clone)]
 pub(super) enum Cmd {

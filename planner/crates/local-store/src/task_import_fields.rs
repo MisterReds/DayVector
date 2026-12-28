@@ -328,6 +328,9 @@ pub(super) struct Mapping {
 }
 impl Mapping {
     pub fn new(t: &Table) -> R<Self> {
+        Self::detect(t, None)
+    }
+    fn detect(t: &Table, title: Option<usize>) -> R<Self> {
         Ok(Self {
             id: col(
                 t,
@@ -335,7 +338,9 @@ impl Mapping {
                     "id", "taskid", "uuid", "taskuuid", "uid", "key", "zpk", "guid",
                 ],
             ),
-            title: col(t, TITLES).ok_or("В таблице нет названия задачи.")?,
+            title: title
+                .or_else(|| col(t, TITLES))
+                .ok_or("В таблице нет названия задачи.")?,
             body: col(
                 t,
                 &[
@@ -416,6 +421,88 @@ impl Mapping {
             ),
             tags: col(t, &["tags", "tag", "tagnames", "labels", "теги"]),
         })
+    }
+}
+/// Only columns from the same selected, redacted projection are addressable.
+/// No expressions, arbitrary joins, row contents or paths in a mapping.
+#[derive(serde::Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnMap {
+    pub table: usize,
+    title: String,
+    id: Option<String>,
+    body: Option<String>,
+    parent: Option<String>,
+    done: Option<String>,
+    deleted: Option<String>,
+    deadline: Option<String>,
+    start: Option<String>,
+    end: Option<String>,
+    minutes: Option<String>,
+    project: Option<String>,
+    tags: Option<String>,
+}
+impl Mapping {
+    pub fn from_columns(t: &Table, hint: &ColumnMap) -> R<Self> {
+        let missing = "Нужны точные имена доступных столбцов из одной таблицы.";
+        let repeated = "Для разных полей нужны разные столбцы.";
+        let locate = |s: &String| t.columns.iter().position(|name| name == s).ok_or(missing);
+        let title = locate(&hint.title)?;
+        let mut m = Self::detect(t, Some(title))?;
+        // Never disable a known deletion flag, timestamp or status.
+        let mut used = std::collections::HashSet::from([title]);
+        for (input, dest) in [
+            (&hint.id, &mut m.id),
+            (&hint.body, &mut m.body),
+            (&hint.parent, &mut m.parent),
+            (&hint.done, &mut m.done),
+            (&hint.deadline, &mut m.due),
+            (&hint.start, &mut m.start),
+            (&hint.end, &mut m.end),
+            (&hint.minutes, &mut m.minutes),
+            (&hint.project, &mut m.project_name),
+            (&hint.tags, &mut m.tags),
+        ] {
+            if let Some(name) = input {
+                let i = locate(name)?;
+                if !used.insert(i) {
+                    return Err(repeated);
+                }
+                *dest = Some(i);
+            }
+        }
+        if let Some(name) = &hint.deleted {
+            let i = locate(name)?;
+            if !used.insert(i) || m.deleted.is_some_and(|v| v != i) {
+                return Err("Поле удаления не совпадает с распознанным в источнике.");
+            }
+            m.deleted = Some(i);
+        }
+        if hint.parent.is_some() && m.id.is_none() {
+            return Err("Для подзадач укажи поле id.");
+        }
+        if [
+            m.id,
+            m.parent,
+            m.deleted,
+            m.deleted_time,
+            m.status,
+            m.done,
+            m.done_time,
+            m.body,
+            m.due,
+            m.start,
+            m.end,
+            m.minutes,
+            m.project,
+            m.project_name,
+            m.tags,
+        ]
+        .contains(&Some(title))
+        {
+            return Err(repeated);
+        }
+        Ok(m)
     }
 }
 type Directory = HashMap<String, String>;

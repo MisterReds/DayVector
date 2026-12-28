@@ -29,7 +29,7 @@ mod sync_credentials;
 #[path = "sync_worker.rs"]
 mod sync_worker;
 #[path = "time.rs"]
-mod time;
+pub(crate) mod time;
 use jni::{
     objects::{GlobalRef, JObject, JValue},
     JNIEnv,

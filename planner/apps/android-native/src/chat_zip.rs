@@ -419,6 +419,22 @@ mod tests {
             };
             assert!(draft.message(&[]).is_ok());
             assert_eq!(d.tables().count(), 2);
+            assert!(!draft.has_single_use_inputs());
+            if name.ends_with("zip") {
+                let mut mixed = d.clone();
+                let archive = mixed.archive.as_mut().unwrap();
+                archive.choose(vec![true; archive.files.len()]).unwrap();
+                let with_extras = crate::conversation::Draft {
+                    file: Some(std::sync::Arc::new(mixed.clone())),
+                    ..Default::default()
+                };
+                assert!(with_extras.has_single_use_inputs());
+                let next = crate::conversation::Draft {
+                    file: mixed.follow_up(),
+                    ..Default::default()
+                };
+                assert!(!next.has_single_use_inputs());
+            }
             let a = d.archive.as_mut().unwrap();
             assert_eq!(a.files.len(), if name.ends_with("zip") { 3 } else { 2 });
             assert!(a.database && a.files[0].preview().contains("Встреча"));

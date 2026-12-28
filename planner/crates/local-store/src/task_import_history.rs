@@ -78,6 +78,14 @@ pub(super) fn record(
         let stamp = initial(tx, id)?;
         q.execute(params![id, run, stamp, *root])?;
     }
+    let stored: usize = tx.query_row(
+        "SELECT COUNT(*) FROM task_import_members m JOIN tasks t ON m.task_id=t.id WHERE m.run=?",
+        [run],
+        |row| row.get(0),
+    )?;
+    if stored != receipt.added {
+        return Err(ERR.into());
+    }
     Ok(run)
 }
 fn receipt(r: &rusqlite::Row<'_>) -> rusqlite::Result<Receipt> {

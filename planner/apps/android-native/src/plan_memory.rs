@@ -14,16 +14,68 @@ fn span((a, b): Slot) -> Option<TimeSpan> {
     TimeSpan::new(a, b).ok()
 }
 #[derive(Clone, Serialize, Deserialize)]
+struct Snapshot {
+    task: String,
+    title: String,
+    deadline: Option<i64>,
+    key: Option<String>,
+    blocks: Vec<(String, Slot)>,
+}
+impl Snapshot {
+    fn new(t: &PlanTarget) -> Self {
+        Self {
+            task: t.task_id.clone(),
+            title: t.title.clone(),
+            deadline: t.deadline_utc,
+            key: t.block_id.clone(),
+            blocks: t
+                .blocks
+                .iter()
+                .map(|b| (b.id.clone(), slot(b.span)))
+                .collect(),
+        }
+    }
+    fn target(&self) -> Option<PlanTarget> {
+        if self.task.is_empty()
+            || self.key.is_none() != self.blocks.is_empty()
+            || self
+                .key
+                .as_ref()
+                .is_some_and(|key| !self.blocks.iter().any(|(k, _)| k == key))
+        {
+            return None;
+        }
+        let blocks = self
+            .blocks
+            .iter()
+            .map(|(id, t)| {
+                Some(TimeBlock {
+                    id: id.clone(),
+                    task_id: self.task.clone(),
+                    span: span(*t)?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(PlanTarget {
+            task_id: self.task.clone(),
+            title: self.title.clone(),
+            deadline_utc: self.deadline,
+            block_id: self.key.clone(),
+            blocks: blocks.into(),
+        })
+    }
+}
+// Keep both older variants readable in existing sealed chats.
+#[derive(Clone, Serialize, Deserialize)]
 enum Step {
-    Create(String, Option<Slot>),
+    Create(String, Option<Slot>, #[serde(default)] Option<i64>),
     Schedule {
-        task: String,
-        title: String,
-        deadline: Option<i64>,
-        key: Option<String>,
-        blocks: Vec<(String, Slot)>,
+        #[serde(flatten)]
+        snapshot: Snapshot,
         to: Slot,
     },
+    Deadline(Snapshot, i64),
+    Complete(Snapshot),
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Memo {
@@ -31,6 +83,8 @@ pub struct Memo {
     steps: Vec<Step>,
     #[serde(skip)]
     pub decision: Option<PlanDecision>,
+    #[serde(default)]
+    pub continue_after: bool,
 }
 impl Memo {
     pub fn capture(changes: &[PlanChange]) -> Option<Self> {
@@ -40,25 +94,24 @@ impl Memo {
         let steps = changes
             .iter()
             .map(|change| match change {
-                PlanChange::Create { title, span } => Step::Create(title.clone(), span.map(slot)),
+                PlanChange::Create {
+                    title,
+                    span,
+                    deadline_utc,
+                } => Step::Create(title.clone(), span.map(slot), *deadline_utc),
                 PlanChange::Schedule { target, span } => Step::Schedule {
-                    task: target.task_id.clone(),
-                    title: target.title.clone(),
-                    deadline: target.deadline_utc,
-                    key: target.block_id.clone(),
-                    blocks: target
-                        .blocks
-                        .iter()
-                        .map(|b| (b.id.clone(), slot(b.span)))
-                        .collect(),
+                    snapshot: Snapshot::new(target),
                     to: slot(*span),
                 },
+                PlanChange::Deadline { target, at } => Step::Deadline(Snapshot::new(target), *at),
+                PlanChange::Complete { target } => Step::Complete(Snapshot::new(target)),
             })
             .collect();
         Some(Self {
             key: *Uuid::new_v4().as_bytes(),
             steps,
             decision: Some(PlanDecision::Pending),
+            continue_after: false,
         })
     }
     pub fn id(&self) -> Uuid {
@@ -72,53 +125,28 @@ impl Memo {
             .iter()
             .map(|step| {
                 Some(match step {
-                    Step::Create(title, at) => {
+                    Step::Create(title, at, deadline) => {
                         Title::parse(title).ok()?;
                         PlanChange::Create {
                             title: title.clone(),
+                            deadline_utc: *deadline,
                             span: match *at {
                                 Some(t) => Some(span(t)?),
                                 None => None,
                             },
                         }
                     }
-                    Step::Schedule {
-                        task,
-                        title,
-                        deadline,
-                        key,
-                        blocks,
-                        to,
-                    } => {
-                        if task.is_empty()
-                            || key.is_none() != blocks.is_empty()
-                            || key
-                                .as_ref()
-                                .is_some_and(|key| !blocks.iter().any(|(k, _)| k == key))
-                        {
-                            return None;
-                        }
-                        let blocks = blocks
-                            .iter()
-                            .map(|(id, t)| {
-                                Some(TimeBlock {
-                                    id: id.clone(),
-                                    task_id: task.clone(),
-                                    span: span(*t)?,
-                                })
-                            })
-                            .collect::<Option<Vec<_>>>()?;
-                        PlanChange::Schedule {
-                            target: PlanTarget {
-                                task_id: task.clone(),
-                                title: title.clone(),
-                                deadline_utc: *deadline,
-                                block_id: key.clone(),
-                                blocks: blocks.into(),
-                            },
-                            span: span(*to)?,
-                        }
-                    }
+                    Step::Schedule { snapshot, to } => PlanChange::Schedule {
+                        target: snapshot.target()?,
+                        span: span(*to)?,
+                    },
+                    Step::Deadline(snapshot, at) => PlanChange::Deadline {
+                        target: snapshot.target()?,
+                        at: *at,
+                    },
+                    Step::Complete(snapshot) => PlanChange::Complete {
+                        target: snapshot.target()?,
+                    },
                 })
             })
             .collect()
@@ -188,6 +216,7 @@ mod tests {
         let changes = [
             PlanChange::Create {
                 title: "private-new".into(),
+                deadline_utc: None,
                 span: None,
             },
             PlanChange::Schedule {

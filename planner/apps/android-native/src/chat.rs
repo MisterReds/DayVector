@@ -34,12 +34,45 @@ pub(crate) const STOPPED: &str =
 const CANCEL: &str = "Вход отменён.";
 const BROKEN: &str = "Связь оборвалась до завершения ответа.";
 const TIMEOUT: &str = "Время ожидания ответа OpenAI истекло.";
-const LIMIT: &str = "Достигнут лимит ChatGPT. Попробуй позже.";
+const LIMIT: &str = "Лимит запроса достигнут. Проверь расход в настройках ChatGPT.";
+const RETRY_LATER: &str = "Сейчас OpenAI не может проверить доступ по подписке. Попробуй позже.";
+const UNSUPPORTED:&str="В этом режиме ChatGPT не поддерживает часть запроса. Выбери другую модель или проверь вложение.";
 const TOO_LARGE: &str = "Запрос превышает лимит размера для модели.";
 const TOO_LONG: &str = "Ответ превысил ограничение DayVector.";
 const INVALID_STREAM: &str = "Не удалось прочитать поток ответа OpenAI.";
 const SERVER: &str = "Ошибка на стороне OpenAI. Попробуй позже.";
 
+/// Only interpret provider error codes and a known parameter name. Provider
+/// free text may contain user data. Never guess a sign-out from a 400.
+fn response_error(status: u16, bytes: &[u8]) -> &'static str {
+    let error = serde_json::from_slice::<Value>(bytes).unwrap_or(Value::Null);
+    let code = error["error"]["code"]
+        .as_str()
+        .or_else(|| error["code"].as_str());
+    if matches!(status, 400 | 422)
+        && error["error"]["param"].as_str().is_some_and(|field| {
+            matches!(field, "parallel_tool_calls" | "tool_choice" | "tools")
+                || field.starts_with("tools[")
+                || field.starts_with("tools.")
+        })
+    {
+        return "Выбранная модель отклонила инструменты агента. Выбери другую модель. Изменений нет.";
+    }
+    match code {
+        Some(
+            "subscription_sharing_unsupported_capability"
+            | "subscription_sharing_usage_limit_exceeded"
+            | "subscription_sharing_user_not_eligible"
+            | "subscription_sharing_usage_unavailable"
+            | "subscription_sharing_user_unavailable"
+            | "context_length_exceeded"
+            | "model_not_found"
+            | "unsupported_model"
+            | "request_too_large",
+        ) => stream_failure(&error),
+        _ => check_status(status).err().unwrap_or(NETWORK),
+    }
+}
 fn stream_failure(event: &Value) -> &'static str {
     // Only known codes. Provider messages may quote private input.
     let code = [
@@ -53,7 +86,16 @@ fn stream_failure(event: &Value) -> &'static str {
     match code {
         Some("max_output_tokens" | "length") => "Модель исчерпала лимит длины ответа.",
         Some("context_length_exceeded" | "request_too_large") => TOO_LARGE,
-        Some("rate_limit_exceeded" | "insufficient_quota") => LIMIT,
+        Some(
+            "rate_limit_exceeded"
+            | "insufficient_quota"
+            | "subscription_sharing_usage_limit_exceeded",
+        ) => LIMIT,
+        Some(
+            "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable",
+        ) => RETRY_LATER,
+        Some("subscription_sharing_user_not_eligible") => DENIED,
+        Some("subscription_sharing_unsupported_capability") => UNSUPPORTED,
         Some("content_filter" | "content_policy_violation") => "Фильтр OpenAI остановил ответ.",
         Some("model_not_found" | "unsupported_model") => "Выбранная модель недоступна.",
         Some("timeout" | "request_timeout") => TIMEOUT,
@@ -399,7 +441,7 @@ fn check_status(status: u16) -> R<()> {
         413 => Err(TOO_LARGE),
         408 | 504 => Err(TIMEOUT),
         500..=599 => Err(SERVER),
-        400 => Err("OpenAI отклонил запрос. Проверь модель или выйди и подключись заново."),
+        400 | 422 => Err("OpenAI отклонил запрос. Проверь модель и вложения."),
         _ => Err(NETWORK),
     }
 }
@@ -498,52 +540,36 @@ impl Profile {
     }
     pub fn ask(
         &self,
-        stop: &AtomicBool,
+        session: crate::agent::Session<'_>,
         model: &str,
         history: &[(String, String)],
         message: &str,
-        files: &[&crate::document::Document],
-        mut progress: impl FnMut(crate::full_analysis::Update),
-    ) -> R<String> {
+        long: Option<&crate::document::Document>,
+        progress: impl FnMut(crate::full_analysis::Update),
+    ) -> R<crate::agent::Reply> {
         use crate::full_analysis::Update;
         let transport = response_client()?;
         let endpoint = format!("{RESOURCE}/responses");
-        let body = payload(model, history, message, files);
-        let tables: Vec<_> = files.iter().flat_map(|f| f.tables()).collect();
-        let wal = files
-            .iter()
-            .any(|f| f.archive.as_ref().is_some_and(|a| a.wal));
-        let mut step = 0;
-        let mut request = |body: &Value, visible: bool| {
-            if stop.load(Ordering::Acquire) {
-                return Err(STOPPED);
-            }
-            if !tables.is_empty() {
-                step += 1;
-                let stage = match (step, visible) {
-                    (1, _) => "Подбираю таблицы и строки по вопросу…",
-                    (_, true) => "Готовлю ответ по найденным данным…",
-                    _ => "Проверяю выборку по базе…",
-                };
-                progress(Update::Status(stage.into()));
-            }
-            transport.stream(
-                &endpoint,
-                &self.session.as_ref().ok_or(LOGIN)?.access,
-                body.to_string(),
-                stop,
-                |s| {
-                    if visible && !stop.load(Ordering::Acquire) {
-                        progress(Update::Text(s.to_owned()))
-                    }
-                },
-            )
-        };
-        if tables.is_empty() {
-            request(&body, true)
-        } else {
-            crate::database_agent::analyze(body, &tables, wal, request)
-        }
+        let files = long.into_iter().chain(session.doc).collect::<Vec<_>>();
+        let body = payload(model, history, message, &files);
+        let stop = session.stop;
+        session.run(
+            body,
+            |body, show| {
+                transport.exchange(
+                    &endpoint,
+                    &self.session.as_ref().ok_or(LOGIN)?.access,
+                    body.to_string(),
+                    stop,
+                    |text| {
+                        if !stop.load(Ordering::Acquire) {
+                            show(Update::Text(text.to_owned()));
+                        }
+                    },
+                )
+            },
+            progress,
+        )
     }
 }
 fn catalog(v: &Value) -> R<Vec<(String, String)>> {
@@ -600,7 +626,27 @@ fn payload(
 fn stream(reader: impl Read) -> R<String> {
     read_stream(reader, |_| {})
 }
-fn read_stream(reader: impl Read, mut progress: impl FnMut(&str)) -> R<String> {
+#[cfg(test)]
+fn read_stream(reader: impl Read, progress: impl FnMut(&str)) -> R<String> {
+    read_completion(reader, progress)?.text_only()
+}
+
+/// Retained in the worker for a single stateless tool loop. Never serialized
+/// to the chat archive, logs, notifications or the next user turn.
+pub(crate) struct Completion {
+    pub text: String,
+    pub output: Vec<Value>,
+}
+impl Completion {
+    fn text_only(self) -> R<String> {
+        if self.output.iter().any(|v| v["type"] == "function_call") || self.text.trim().is_empty() {
+            return Err(INVALID_STREAM);
+        }
+        Ok(self.text)
+    }
+}
+
+fn read_completion(reader: impl Read, mut progress: impl FnMut(&str)) -> R<Completion> {
     let mut answer = String::new();
     let mut stream = reader.take(8_000_000);
     let mut done = String::new();
@@ -657,10 +703,31 @@ fn read_stream(reader: impl Read, mut progress: impl FnMut(&str)) -> R<String> {
                 if answer.len() > 64000 {
                     return Err(TOO_LONG);
                 }
-                if answer.trim().is_empty() {
+                let output = event["response"]["output"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let has_call = output.iter().any(|o| o["type"] == "function_call");
+                let state = &event["response"]["status"];
+                if (!state.is_null() || has_call) && state != "completed" {
+                    return Err(BROKEN);
+                }
+                if !event["response"]["error"].is_null()
+                    || !event["response"]["incomplete_details"].is_null()
+                    || output.iter().any(|o| {
+                        o.get("status")
+                            .is_some_and(|v| !v.is_null() && v != "completed")
+                    })
+                {
+                    return Err(INVALID_STREAM);
+                }
+                if answer.trim().is_empty() && !has_call {
                     return Err("Модель завершила ответ без текста.");
                 }
-                return Ok(answer);
+                return Ok(Completion {
+                    text: answer,
+                    output,
+                });
             }
             Some("error" | "response.failed" | "response.incomplete" | "response.cancelled") => {
                 return Err(stream_failure(&event))
@@ -843,6 +910,50 @@ mod tests {
         assert_eq!(stream_io(std::io::ErrorKind::TimedOut.into()), TIMEOUT);
         assert_eq!(stream(b"data: [DONE]\n".as_slice()), Err(BROKEN));
         assert_eq!(stream(b"data:{\n".as_slice()), Err(INVALID_STREAM));
+    }
+    #[test]
+    fn tool_call_requires_an_explicit_complete_terminal_event() {
+        let item = json!({"type":"function_call","name":"prepare_import","arguments":"{}","call_id":"test","status":"completed"});
+        let interim = format!(
+            "data: {}\n\n",
+            json!({"type":"response.output_item.done","item":item})
+        );
+        for event in [
+            json!({"type":"response.incomplete"}),
+            json!({"type":"response.failed"}),
+            json!({"type":"response.completed","response":{"output":[item]}}),
+            json!({"type":"response.completed","response":{"status":"incomplete","output":[item]}}),
+            json!({"type":"response.completed","response":{"status":"completed","error":{"code":"test"},"output":[item]}}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","status":"in_progress"}]}}),
+        ] {
+            let wire = format!("{interim}data: {event}\n\n");
+            assert!(read_completion(wire.as_bytes(), |_| panic!()).is_err());
+        }
+        assert!(read_completion(interim.as_bytes(), |_| panic!()).is_err());
+        let end = json!({"type":"response.completed","response":{"status":"completed","error":null,"output":[item]}});
+        let wire = format!("{interim}data: {end}\n\n");
+        let c = read_completion(wire.as_bytes(), |_| panic!()).unwrap();
+        assert!(c.text.is_empty());
+        assert_eq!(c.output, [item]);
+        assert!(c.text_only().is_err());
+    }
+    #[test]
+    fn response_errors_hide_the_user_data_and_keep_account() {
+        let msg=response_error(400,br#"{"error":{"code":"subscription_sharing_unsupported_capability","param":"tools[0]","message":"SECRET"}}"#);
+        assert!(!msg.contains("SECRET") && msg.contains("инструменты"));
+        assert_eq!(response_error(429, b"SECRET"), LIMIT);
+        assert_eq!(
+            response_error(
+                503,
+                br#"{"error":{"code":"subscription_sharing_usage_unavailable"}}"#
+            ),
+            RETRY_LATER
+        );
+        assert_eq!(
+            response_error(400, br#"{"error":{"code":"context_length_exceeded"}}"#),
+            TOO_LARGE
+        );
+        assert_ne!(response_error(400, b"SECRET"), LOGIN);
     }
     #[test]
     fn done_text_is_committed_only_with_completion() {

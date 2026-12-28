@@ -27,6 +27,11 @@ pub(super) enum Step {
     Created {
         task: String,
     },
+    State {
+        task: String,
+        done: bool,
+        deadline: Option<i64>,
+    },
     Block {
         task: String,
         block: String,
@@ -46,7 +51,7 @@ impl Step {
     }
     fn task(&self) -> &str {
         match self {
-            Self::Created { task } | Self::Block { task, .. } => task,
+            Self::Created { task } | Self::State { task, .. } | Self::Block { task, .. } => task,
         }
     }
 }
@@ -186,6 +191,7 @@ impl Store {
                         releasing.insert(b.id);
                     }
                 }
+                Step::State { .. } => {}
                 Step::Block { block, .. } => {
                     releasing.insert(block.to_owned());
                 }
@@ -209,7 +215,28 @@ impl Store {
         let exchange = sync::is_enabled(&tx)?;
         let mut sync_before = BTreeMap::new();
         for step in steps {
+            let task = step.task();
+            if exchange && !matches!(step, Step::Created { .. }) && !sync_before.contains_key(task)
+            {
+                sync_before.insert(
+                    task.to_owned(),
+                    (read_plan(&tx, task)?, planning::blocks(&tx, task)?),
+                );
+            }
             match step {
+                Step::State {
+                    task,
+                    done,
+                    deadline,
+                } => {
+                    if tx.execute(
+                        "UPDATE tasks SET done=?, deadline_utc=? WHERE id=?",
+                        params![done, deadline, task],
+                    )? != 1
+                    {
+                        return Err(STALE.into());
+                    }
+                }
                 // The server protocol has no trash. Keep these tasks recoverable
                 // and preserve all queued operations, exactly like manual trash.
                 Step::Created { task } => {
@@ -220,12 +247,6 @@ impl Store {
                     block,
                     before,
                 } => {
-                    if exchange && !sync_before.contains_key(&task) {
-                        sync_before.insert(
-                            task.clone(),
-                            (read_plan(&tx, &task)?, planning::blocks(&tx, &task)?),
-                        );
-                    }
                     let changed = match before {
                         Some((start, end)) => tx.execute(
                             "UPDATE time_blocks SET start_utc=?,end_utc=? WHERE task_id=? AND id=?",

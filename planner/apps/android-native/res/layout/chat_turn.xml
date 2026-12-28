@@ -3,7 +3,8 @@
         <TextView android:id="@+id/chat_caption" style="@style/ChatLabel" android:textColor="#08635B" android:paddingBottom="3dp" android:textStyle="bold"/>
         <TextView android:id="@+id/chat_question" style="@style/PlannerBody" android:textColor="@color/planner_text" android:textIsSelectable="true" android:lineSpacingExtra="3dp"/>
     </LinearLayout>
-    <TextView style="@style/ChatLabel" android:text="ChatGPT" android:textStyle="bold" android:textColor="#08635B" android:layout_marginTop="18dp" android:drawableStart="@drawable/ico_day" android:drawablePadding="8dp" android:gravity="center_vertical"/>
+    <TextView android:id="@+id/chat_author" style="@style/ChatLabel" android:text="ChatGPT" android:textStyle="bold" android:textColor="#08635B" android:layout_marginTop="18dp" android:drawableStart="@drawable/ico_day" android:drawablePadding="8dp" android:gravity="center_vertical"/>
+    <TextView android:id="@+id/chat_sources" style="@style/ChatLabel" android:textSize="13sp" android:visibility="gone" android:paddingTop="3dp"/>
     <TextView android:id="@+id/chat_answer" style="@style/PlannerBody" android:paddingVertical="8dp" android:textColor="@color/planner_text" android:textIsSelectable="true" android:lineSpacingExtra="4dp"/>
     <ToggleButton android:id="@+id/chat_decision" style="@style/PlannerSecondaryButton"
         android:layout_width="match_parent" android:layout_height="wrap_content"

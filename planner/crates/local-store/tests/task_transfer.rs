@@ -168,13 +168,27 @@ fn never_join_project_ids_across_unrelated_databases_and_reject_ambiguous_or_can
 }
 #[test]
 fn transfer_intent_does_not_intercept_rescheduling_or_a_question() {
-    assert!(is_transfer("Перенеси все задачи из базы в DayVector"));
+    for command in [
+        "Перенеси все задачи из базы в DayVector",
+        "Перенеси всё из этой базы",
+        "Импортируй БД",
+        "Перенеси всю базу сюда",
+        "Всё из JSON перенеси в приложение",
+        "Перенеси сюда всё, что было в базе данных",
+    ] {
+        assert!(is_transfer(command), "{command}");
+    }
     assert!(is_transfer(
         "Всё, что было в базе данных, все задачи перенести сюда."
     ));
     for text in [
         "Не импортируй задачи из базы",
         "Как перенести задачи?",
+        "Не удалось перенести задачи из файла",
+        "Покажи перенесённые дела в DayVector",
+        "Сколько задач можно перенести из базы",
+        "Перенеси задачи из базы и распланируй день",
+        "Загрузи все из JSON и составь расписание",
         "Перенеси задачи на завтра",
         "Перенеси задачи из этой базы на завтра",
         "Сколько задач можно перенести сюда?",
@@ -460,7 +474,10 @@ fn backup_retains_the_original_edit_guard_and_txt_replay_without_leaking_to_merg
     let mut target = db();
     let review = target.preview_vault(full, BACKUP_PASS, false).unwrap();
     target.apply_vault(&review, &[]).unwrap();
-    assert_eq!(target.recent_imports().unwrap(), std::slice::from_ref(&receipt));
+    assert_eq!(
+        target.recent_imports().unwrap(),
+        std::slice::from_ref(&receipt)
+    );
     assert!(target.set_import_trash(&receipt).is_err());
     assert!(target.hidden_tasks().unwrap().is_empty());
     assert_eq!(batch.apply(&mut target).unwrap(), (0, 2));
@@ -492,7 +509,10 @@ fn backup_receipts_restore_atomically_even_if_a_member_write_fails() {
     sql.execute_batch("DROP TRIGGER fault;").unwrap();
     drop(sql);
     target.apply_vault(&review, &[]).unwrap();
-    assert_eq!(target.recent_imports().unwrap(), std::slice::from_ref(&receipt));
+    assert_eq!(
+        target.recent_imports().unwrap(),
+        std::slice::from_ref(&receipt)
+    );
     target.set_import_trash(&receipt).unwrap();
     assert_eq!(target.hidden_tasks().unwrap().len(), 5);
     drop(target);

@@ -1,7 +1,7 @@
 //! A cancelable transport for the two response paths. Each job owns one client
 //! and one current-thread runtime. All reads share the existing bounded SSE
 //! parser. Dropping a wait drops the HTTP future, without detaching a worker.
-use super::{check_status, read_stream, NETWORK, R, STOPPED, TIMEOUT};
+use super::{read_completion, response_error, Completion, NETWORK, R, STOPPED, TIMEOUT};
 use std::{
     future::Future,
     io::{self, Read},
@@ -51,6 +51,18 @@ impl Transport {
         stop: &AtomicBool,
         progress: impl FnMut(&str),
     ) -> R<String> {
+        self.exchange(endpoint, access, data, stop, progress)?
+            .text_only()
+    }
+
+    pub(super) fn exchange(
+        &self,
+        endpoint: &str,
+        access: &str,
+        data: String,
+        stop: &AtomicBool,
+        progress: impl FnMut(&str),
+    ) -> R<Completion> {
         let request = self
             .client
             .post(endpoint)
@@ -62,14 +74,20 @@ impl Transport {
             .wait(stop, async move { request.send().await })
             .ok_or(STOPPED)?
             .map_err(|e| if e.is_timeout() { TIMEOUT } else { NETWORK })?;
-        check_status(response.status().as_u16())?;
+        let status = response.status().as_u16();
         let reader = ResponseBody {
             client: self,
             stop,
             response,
             leftover: io::Cursor::new(Vec::new()),
         };
-        let result = read_stream(reader, progress);
+        let result = if status == 200 {
+            read_completion(reader, progress)
+        } else {
+            let mut bytes = Vec::new();
+            let _ = reader.take(16 * 1024).read_to_end(&mut bytes);
+            Err(response_error(status, &bytes))
+        };
         if stop.load(Ordering::Acquire) {
             Err(STOPPED)
         } else {

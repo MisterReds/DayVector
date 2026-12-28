@@ -137,14 +137,29 @@ pub struct PlanTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlanChange {
-    Create { title: String, span: Option<TimeSpan> },
-    Schedule { target: PlanTarget, span: TimeSpan },
+    Create {
+        title: String,
+        span: Option<TimeSpan>,
+        deadline_utc: Option<i64>,
+    },
+    Schedule {
+        target: PlanTarget,
+        span: TimeSpan,
+    },
+    Deadline {
+        target: PlanTarget,
+        at: i64,
+    },
+    Complete {
+        target: PlanTarget,
+    },
 }
 impl PlanChange {
     pub fn span(&self) -> Option<TimeSpan> {
         match self {
             Self::Create { span, .. } => *span,
             Self::Schedule { span, .. } => Some(*span),
+            Self::Deadline { .. } | Self::Complete { .. } => None,
         }
     }
 }

@@ -3,6 +3,8 @@ use planner_local_store::PlanDecision;
 use crate::plan_memory::Memo;
 #[path = "plan_ui.rs"]
 mod plan_ui;
+#[path = "chat_text.rs"]
+mod chat_text;
 #[path = "voice_ui.rs"]
 mod voice_ui;
 #[path = "chat_space.rs"]
@@ -18,7 +20,7 @@ const OVERVIEW_DEFAULT:&str="Объясни структуру базы, осн�
 const FULL_DEFAULT:&str="Проанализируй все доступные таблицы. Опиши содержание, связи и иерархию, историю изменений, удалённые и завершённые записи, пропуски и важные выводы.";
 use super::{super::sync_credentials::Sealed, *};
 use crate::chat::{self, Pending, Profile};
-use crate::conversation::{context, Draft, Item, Turn};
+use crate::conversation::{context_for, Draft, Item, Meta, Scope, Turn};
 use crate::model_list::ModelList;
 use plan_ui::Proposal;
 use planner_domain::PlanTarget;
@@ -49,6 +51,9 @@ pub(super) enum Command {
     Contents,
     Import,
     CommitImport,
+    OpenReceipt(i64,i64),
+    Access,
+    Manual,
     Overview,
     SaveText,
     Estimate,
@@ -92,6 +97,7 @@ pub(super) enum Command {
 enum Panel {
     #[default]
     Feed,
+    Consent(bool),
     Review,
     Undo(Uuid,u16),
     Models,
@@ -103,6 +109,7 @@ enum Panel {
     Detail(usize),
     ConfirmDelete(usize),
     ConfirmImport,
+    MapImport,
     ConfirmExport,
     ConfirmClear,
     ConfirmLogout,
@@ -161,7 +168,7 @@ pub(super) struct Views {
     picked: Vec<Item>,
     options: Vec<Choice>,
     review: Vec<GlobalRef>,
-    decisions: Vec<(GlobalRef,Uuid)>,
+    decisions: Vec<(GlobalRef,Command)>,
     follow: Option<(i32, i32)>,
     dirty: bool,
     scroll: Option<GlobalRef>,
@@ -169,14 +176,15 @@ pub(super) struct Views {
     wait_second: Option<u64>,
 }
 enum Outcome {
-    Import(Batch),
-    Imported(Option<Receipt>),
+    Import(Batch,bool),
+    Imported(Option<Receipt>,Option<Turn>,bool),
+    Permission(Box<crate::agent::Paused>),
     Estimate(Prepared, Vec<assignments::Card>),
     Saved(String),
     Attached(Arc<crate::document::Document>, String),
     Models(String, Vec<(String, String)>),
-    Answer(String),
-    Unsaved(String),
+    Answer(String,crate::agent::Sources),
+    Unsaved(String,crate::agent::Sources),
     Logout(bool),
     Orders(Vec<assignments::Card>),
     Report(usize, String),
@@ -185,7 +193,8 @@ struct Job {
     started:std::time::Instant,
     gate: Arc<chat::ReplyGate>,
     finished: Arc<std::sync::OnceLock<bool>>,
-    proposal:Arc<std::sync::OnceLock<R<Option<Memo>>>>,
+    proposal:Arc<std::sync::OnceLock<Memo>>,
+    meta:Meta,
     rx: Receiver<R<Outcome>>,
     deltas: Receiver<Update>,
     cancel: Arc<AtomicBool>,
@@ -197,6 +206,7 @@ impl Drop for Job {
         self.cancel.store(true, Ordering::Release);
     }
 }
+type WaitingLookup = Rc<std::cell::Cell<Option<Box<crate::agent::Paused>>>>;
 #[derive(Default, Clone)]
 pub(super) struct Assistant {
     pub(super) day: Option<i64>,
@@ -207,6 +217,9 @@ pub(super) struct Assistant {
     selection: Option<Rc<chat_file::Selection>>,
     proposal: Option<Proposal>,
     history: Vec<Turn>,
+    scope:Scope,
+    shared_notes:Option<Vec<(String,i64)>>,
+    waiting: Option<WaitingLookup>,
     draft: Draft,
     pending: Option<Draft>,
     prepared: Option<Arc<Prepared>>,
@@ -220,6 +233,7 @@ pub(super) struct Assistant {
     recover: bool,
     batch: Option<Arc<Batch>>,
     import_request: Option<String>,
+    import_continue:bool,
     transferred: Option<Receipt>,
     restored: bool,
     orders: Vec<assignments::Card>,
@@ -320,7 +334,7 @@ thread_local! {
 }
 impl Ui {
     pub(in crate::android) fn park_chat(&mut self) {
-        if self.chat.pending.is_some() {
+        if self.chat.pending.is_some() || self.chat.waiting.is_some() || self.chat.batch.is_some() {
             let mut chat = std::mem::take(&mut self.chat);
             chat.voice = Default::default();
             chat.selection = None;
@@ -383,6 +397,7 @@ fn restore(env: &mut JNIEnv, path: &Path, recover: bool, tx: &mpsc::Sender<R<Boo
         if let Ok(Some(record)) = Sealed::read_chat(env, &saved) {
             if let Some(answer) = reply::decode(profile.owner(), &record) {
                 turns.push(Turn {
+                    meta:Meta{scope:Scope{file:Scope::fresh(),..Default::default()},..Default::default()},
                     plan:None,
                     question: "Предыдущий запрос".into(),
                     caption: String::new(),
@@ -566,7 +581,18 @@ impl Assistant {
         let checkpoint = Arc::new(AtomicBool::new(matches!(cmd, Command::Resume(_))));
         let saved = checkpoint.clone();
         let model = self.catalog.current().map(|m| m.0.clone());
-        let history = context(&self.history);
+        let account = self.catalog.account().to_owned();
+        let resumed = self.waiting.take().and_then(|lookup|lookup.take());
+        if self.draft.file.is_none() {self.scope.file=None;}
+        else if self.scope.file.is_none(){self.scope.file=Scope::fresh();}
+        let mut meta=Meta{scope:self.scope,..Meta::default()};
+        let awaiting_next=self.import_continue;
+        let last_import=self.history.iter().rev().find_map(|t|t.meta.receipt);
+        if matches!(cmd,Command::Resume(_)|Command::Analyze) || self.draft.has_single_use_inputs() {
+            // Do not replay one-shot selections as text after they are gone.
+            meta.scope.file=Scope::fresh();
+        }
+        let history = context_for(&self.history,self.scope);
         // Resolve once against the exact message. Do not retain the input file.
         let targets=Draft{items:if cmd==Command::Send{self.draft.items.clone()}else{Vec::new()},..Default::default()};
         let proposal=Arc::new(std::sync::OnceLock::new());
@@ -575,12 +601,12 @@ impl Assistant {
         let save_reply=gate.clone();
         let finished=Arc::new(std::sync::OnceLock::new());
         let report=finished.clone();
-        let archive = if matches!(cmd, Command::Send | Command::Analyze | Command::Resume(_)) {
+        let archive = if matches!(cmd, Command::Send | Command::Analyze | Command::Resume(_) | Command::CommitImport) {
             self.history.clone()
         } else {
             Vec::new()
         };
-        let mut original = if cmd == Command::Send {
+        let mut original = if cmd==Command::CommitImport {self.import_request.clone().unwrap_or_else(||"Перенести задачи из файла".into())}else if cmd == Command::Send {
             self.draft.text.clone()
         } else {
             question.clone()
@@ -632,13 +658,35 @@ impl Assistant {
                 let mut result = (|| -> R<Outcome> {
                     if cmd==Command::Import {
                         let doc=file.as_deref().ok_or("Выбери базу.")?;
-                        return super::import_ui::preview(doc,&stop,&path.with_file_name("planner.sqlite3")).map(Outcome::Import);
+                        return super::import_ui::preview(doc,&stop,&path.with_file_name("planner.sqlite3")).map(|b|Outcome::Import(b,false));
                     }
                     if cmd==Command::CommitImport {
                         let mut store=Store::open(&path.with_file_name("planner.sqlite3")).map_err(|_|STORAGE)?;
                         let batch=batch.ok_or("Открой импорт заново.")?;
-                        batch.apply(&mut store)?;
-                        return Ok(Outcome::Imported(batch.receipt(&store).ok().flatten()));
+                        // A recognized transfer is a link to an existing group.
+                        // Never submit the batch again or treat it as new writes.
+                        let (report, previous)=if let Some(known)=batch.previous_import() {
+                            let current=batch.receipt(&store).ok().flatten().filter(|r|r==known)
+                                .ok_or("Перенос изменился. Сверь файл заново.")?;
+                            (Some(current),true)
+                        }else{
+                            let (added,_)=batch.apply(&mut store)?;
+                            let report=batch.receipt(&store).ok().flatten();
+                            (report,added==0)
+                        };
+                        let turn=report.as_ref().map(|r|
+                            Turn::transfer(original.clone(),label.clone(),meta.scope,r,awaiting_next,previous));
+                        let persisted=turn.as_ref().is_some_and(|t|{
+                            let Ok(_lock)=ACCESS.lock() else{return false;};
+                            let Ok(mut env)=vm.attach_current_thread() else{return false;};
+                            let Ok(profile)=load(&mut env,&path) else{return false;};
+                            if !profile.active() || account!=profile.owner(){return false;}
+                            let sealed=crate::conversation::snapshot_with(profile.owner(),&archive,&t.question,&t.caption,&t.answer,None,t.meta)
+                                .map(Zeroizing::new).is_some_and(|bytes|Sealed::save_chat(&mut env,&path.with_file_name(HISTORY),&bytes).is_ok());
+                            if !sealed{let _=env.exception_clear();}
+                            sealed
+                        });
+                        return Ok(Outcome::Imported(report,turn,persisted));
                     }
                     if cmd==Command::SaveText {
                         let report=prepared.as_ref().and_then(|p|p.overview.as_deref()).ok_or("Сначала открой обзор базы.")?;
@@ -709,6 +757,9 @@ impl Assistant {
                         Some((listener, profile)) => (Some(listener), profile),
                         None => (None, load(&mut env, &path)?),
                     };
+                    if cmd==Command::Send && (account.is_empty() || account!=profile.owner()){
+                        return Err("Аккаунт изменился. Открой новый чат.");
+                    }
                     if cmd==Command::LastJson {
                         let record=Sealed::read_chat(&mut env,&path.with_file_name(LAST)).map_err(|_|STORAGE)?.ok_or(STORAGE)?;
                         let (owner,location,name):(String,String,String)=serde_json::from_str(&record).map_err(|_|STORAGE)?;
@@ -796,7 +847,7 @@ impl Assistant {
                                     let _ = progress.send(msg);
                                 },
                             )
-                            .map(Outcome::Answer);
+                            .map(|answer|Outcome::Answer(answer,Default::default()));
                         if let Err(reason) = &analysis {
                             if !stop.load(Ordering::Acquire) {
                                 let _ = order.write("error", reason);
@@ -805,17 +856,23 @@ impl Assistant {
                         return analysis;
                     }
                     if cmd == Command::Send {
-                        return Ok(Outcome::Answer(profile.ask(
-                            &stop,
-                            &model.ok_or("Выбери модель.")?,
-                            &history,
-                            &question,
-                            &long.iter().chain(file.as_deref()).collect::<Vec<_>>(),
-                            |msg| {
-                                if let (Some(t),Update::Status(stage))=(&ticket,&msg){ t.stage(stage); }
-                                let _ = progress.send(msg);
-                            },
-                        )?));
+                        use crate::agent::{Session,Reply};
+                        let store=Store::open(&path.with_file_name("planner.sqlite3")).map_err(|_|STORAGE)?;
+                        let session=Session{db:&store,doc:file.as_deref(),stop:&stop,access:meta.scope.planner.is_some(),receipt:last_import,targets,resumed};
+                        let reply=profile.ask(session,&model.ok_or("Выбери модель.")?,&history,&question,long.as_ref(),|msg|{
+                            if let (Some(t),Update::Status(stage)|Update::Action(stage))=(&ticket,&msg){t.stage(stage);}
+                            let _=progress.send(msg);
+                        })?;
+                        return Ok(match reply{
+                            Reply::Text(text,reads)=>Outcome::Answer(text,reads),
+                            Reply::Plan(memo,reads)=>{
+                                let answer=plan_ui::summary(&memo)?;
+                                let _=resolved.set(memo);
+                                Outcome::Answer(answer,reads)
+                            }
+                            Reply::Access(lookup)=>Outcome::Permission(lookup),
+                            Reply::Import(b,next)=>Outcome::Import(*b,next)
+                        });
                     }
                     Ok(Outcome::Models(
                         profile.owner().to_owned(),
@@ -826,20 +883,17 @@ impl Assistant {
                     stop.store(true,Ordering::Release);
                     result=Err(chat::STOPPED);
                 }
-                if let Ok(Outcome::Answer(answer))=&result{
-                    let choices=crate::proposal::decode(answer,&targets,|s|time::parse(s).ok().flatten()).map(|ops|Memo::capture(&ops));
-                    let _=resolved.set(choices);
-                }
                 if let Some(ticket) = ticket {
-                    if let (Some(owner), Ok(Outcome::Answer(answer))) = (owner, &result) {
+                    if let (Some(owner), Ok(Outcome::Answer(answer,reads))) = (owner, &result) {
+                        let meta=Meta{sources:*reads,..meta};
                         if let Ok(mut env) = vm.attach_current_thread() {
-                            let memo=resolved.get().and_then(|p|p.as_ref().ok()).cloned().flatten();
-                            let persisted=crate::conversation::snapshot_plan(&owner,&archive,&original,&label,answer,memo)
+                            let memo=resolved.get().cloned();
+                            let persisted=crate::conversation::snapshot_with(&owner,&archive,&original,&label,answer,memo,meta)
                                 .map(Zeroizing::new)
                                 .is_some_and(|bytes|Sealed::save_chat(&mut env,&path.with_file_name(HISTORY),&bytes).is_ok());
                             if !persisted {let _=env.exception_clear();}
                             let record=Zeroizing::new(if persisted{READ_HISTORY.to_owned()}else{reply::encode(&owner,Some(answer))});
-                            if !persisted{result=Ok(Outcome::Unsaved(answer.clone()));}
+                            if !persisted{result=Ok(Outcome::Unsaved(answer.clone(),*reads));}
                             if Sealed::save_chat(&mut env, &receipt, record.as_bytes()).is_err() {
                                 let _ = env.exception_clear();
                                 let _ = std::fs::remove_file(&receipt);
@@ -859,6 +913,7 @@ impl Assistant {
             gate,
             finished,
             proposal,
+            meta,
             rx,
             deltas,
             cancel,
@@ -874,11 +929,11 @@ impl Assistant {
                     .as_ref()
                     .is_some_and(|d| d.tables().next().is_some()) =>
             {
-                "Проверяю данные в SQLite…"
+                "Читаю структуру таблиц…"
             }
             Command::LastJson => "Проверяю JSON…",
             Command::Import => "Проверяю задачи на телефоне…",
-            Command::CommitImport => "Добавляю задачи…",
+            Command::CommitImport => "Проверяю итог переноса…",
             Command::Overview => "Считаю строки на телефоне…",
             Command::SaveText => "Сохраняю TXT…",
             Command::Estimate => "Проверяю число строк и объём…",
@@ -922,9 +977,24 @@ impl Assistant {
         }
         true
     }
+    fn next_step(&self)->bool{
+        self.draft.text.trim().is_empty()&&self.draft.items.is_empty()&&self.history.last().is_some_and(|t|{
+            // A newly attached, previously unrelated source must never be
+            // included in a continuation with a single tap.
+            let has_file=t.meta.scope.file.is_some();
+            has_file==self.draft.file.is_some() && t.can_continue(self.scope)
+        })
+    }
     fn refresh_decisions(&mut self,store:&Store){
-        for memo in self.history.iter_mut().filter_map(|t|t.plan.as_mut()) {
-            memo.decision=store.plan_decision(memo.id()).ok();
+        self.scope.check_notes(store,&mut self.shared_notes);
+        for turn in &mut self.history {turn.refresh(store);}
+        for turn in &mut self.history{
+            if let Some(memo)=&mut turn.plan{
+                memo.decision=store.plan_decision(memo.id()).ok();
+                if turn.answer.starts_with("**Предлагаю изменения**")||turn.answer.starts_with("**Решение по плану**"){
+                    if let Ok(summary)=plan_ui::summary(memo){turn.answer=summary;}
+                }
+            }
         }
         if self.pending.is_none(){
             self.proposal=self.history.last().and_then(|t|t.plan.as_ref())
@@ -940,14 +1010,21 @@ impl Assistant {
         }
         draft.caption()
     }
+    fn waiting_label(&self) -> String {
+        let elapsed=self.job.as_ref().map_or(0,|j|j.started.elapsed().as_secs());
+        let stage=if self.job.as_ref().is_some_and(|j|j.command==Command::Send) && !self.status.is_empty(){
+            self.status.as_str()
+        }else{"Жду ответ"};
+        format!("{stage} · {}",crate::dictation::clock(elapsed))
+    }
     fn pending_turn(&self) -> Option<Turn> {
         self.pending.as_ref().map(|q| Turn {
+            meta: Meta::default(),
             plan:None,
             question: q.text.clone(),
             caption: self.job.as_ref().map_or_else(||q.caption(),|j| self.turn_label(q,j.command)),
             answer: if self.partial.is_empty() {
-                let elapsed=self.job.as_ref().map_or(0,|j|j.started.elapsed().as_secs());
-                format!("Жду ответ · {}",crate::dictation::clock(elapsed))
+                self.waiting_label()
             } else {
                 crate::proposal::visible_text(&self.partial).into()
             },
@@ -955,6 +1032,21 @@ impl Assistant {
     }
 }
 impl Views {
+    fn select_archive(&self,env:&mut JNIEnv,s:&mut Assistant)->Result<bool>{
+        let flags = self.options.iter().map(|c|checked(env,&c.check)).collect::<Result<Vec<_>>>()?;
+        if let Some(bundle)=s.draft.file.as_mut().and_then(|d|Arc::make_mut(d).archive.as_mut()){
+            let mut extras=flags.into_iter();
+            let selected:Vec<_>=bundle.files.iter().map(|f|f.source.is_some()||extras.next().unwrap_or(false)).collect();
+            if selected!=bundle.selected {
+                if let Err(msg)=bundle.choose(selected){
+                    s.status=msg.into();
+                    return Ok(false);
+                }
+                s.scope.file=None;
+            }
+        }
+        Ok(true)
+    }
     fn capture_choices(&mut self, env: &mut JNIEnv) -> Result<()> {
         for choice in &self.options {
             self.picked.retain(|x| x.key != choice.item.key);
@@ -996,7 +1088,7 @@ impl Views {
         let typing=composing && self.space.keyboard;
         let short=composing && height<360;
         let tiny=composing && height<260;
-        let draft_lines=if short {1}else if typing || height<520{2}else{4};
+        let draft_lines=if short {1}else if height<400{2}else if height<475{3}else{4};
         int(env,self.draft.as_obj(),"setMaxLines",draft_lines)?;
         let settings = self.panel == Panel::Settings;
         let review_title = format!(
@@ -1004,7 +1096,11 @@ impl Views {
             s.proposal.as_ref().map_or(0, |p| p.changes.len())
         );
         let archive = s.draft.file.as_ref().and_then(|d| d.archive.as_ref());
+        let import_label=format!("Добавить задачи · {}",s.batch.as_ref().map_or(0,|b|b.to_add()));
         let action = match self.panel {
+            Panel::MapImport=>"Подобрать поля с ИИ",
+            Panel::Consent(true)=>"Разрешить и продолжить",
+            Panel::Consent(false)=>"Разрешить в этом чате",
             Panel::Detail(i) if !s.orders[i].finished && !busy => "Продолжить",
             Panel::ConfirmDelete(_) if !busy => "Удалить",
             Panel::Existing(i) if !busy => if s.orders[i].finished { "Открыть ответ" } else { "Открыть поручение" },
@@ -1025,8 +1121,9 @@ impl Views {
             {
                 "Пауза"
             }
+            Panel::ConfirmImport if s.batch.as_ref().is_some_and(|b|b.previous_import().is_some())=>"Показать итог в чате",
             Panel::ConfirmImport if s.batch.as_ref().is_some_and(|b|b.to_add()==0)=>"Закрыть",
-            Panel::ConfirmImport => "Добавить задачи",
+            Panel::ConfirmImport => &import_label,
             Panel::ConfirmExport => "Сохранить строки в TXT",
             Panel::Feed
                 if s.job.as_ref().is_some_and(|j| {
@@ -1042,6 +1139,7 @@ impl Views {
             Panel::Undo(_,_)=>"Отменить выбранный план",
             Panel::Models if s.booting.is_none() => "Обновить список моделей",
             Panel::Feed if s.proposal.is_some() && !busy => review_title.as_str(),
+            Panel::Feed if ready && !busy && s.reader.is_none() && s.next_step()=>"Продолжить поручение",
             Panel::ConfirmClear => "Начать новый чат",
             Panel::ConfirmLogout => "Выйти из ChatGPT",
             Panel::Attach | Panel::Archive => "Готово",
@@ -1081,7 +1179,7 @@ impl Views {
             ("chat_reject", self.panel == Panel::Review),
             (
                 "chat_db_tools",
-                !busy && !typing && !tiny
+                self.panel==Panel::Archive && !busy
                     && s.reader.is_none()
                     && s.draft
                         .file
@@ -1102,6 +1200,8 @@ impl Views {
             ("chat_more", feed && !busy),
             ("chat_usage", settings && s.active),
             ("chat_logout", settings && s.active),
+            ("chat_access", (settings || self.panel==Panel::Attach) && s.active && !busy),
+            ("chat_manual",matches!(self.panel,Panel::Consent(_))&&!busy),
             ("chat_without", self.panel==Panel::MissingFile && !busy),
             ("chat_forget_json", settings && s.last_json && s.active && !busy),
             ("chat_fresh", matches!(self.panel, Panel::Existing(_)) && !busy),
@@ -1111,9 +1211,9 @@ impl Views {
                 "chat_composer",
                 feed && s.active && !login && !s.voice.open(),
             ),
-            ("chat_slot",!tiny || !s.draft.items.is_empty()),
-            ("chat_attached", s.has_context || !s.draft.items.is_empty()),
-            ("chat_remove", !s.draft.items.is_empty()),
+            ("chat_slot", !tiny || !s.draft.items.is_empty() || s.scope.planner.is_some()),
+            ("chat_attached", s.has_context || !s.draft.items.is_empty() || s.scope.planner.is_some()),
+            ("chat_remove", !s.draft.items.is_empty() || s.scope.planner.is_some()),
             ("chat_add",!tiny),
             ("chat_camera",!tiny),
             ("chat_mic",!tiny),
@@ -1123,14 +1223,15 @@ impl Views {
         }
         let with_file = s.draft.file.is_some();
         let receipt=s.transferred.as_ref().filter(|_|with_file);
-        let outcome=receipt.map(|r|format!("Добавлено {} · совпадений {} · пропущено {}. Кнопка «Итог» откроет историю переноса.",r.added,r.existing,r.skipped));
-        for (id, plain, document) in [
-            ("chat_plan", "Спланировать день", "План по документу"),
-            ("chat_gap", "Перенести задачу", "Краткий пересказ"),
-            ("chat_steps", "Создать задачу", "Извлечь задачи"),
+        let outcome=receipt.map(|r|format!("Добавлено {} · совпадений {} · пропущено {}. Итог доступен в меню файла.",r.added,r.existing,r.skipped));
+        let database=archive.is_some_and(|bundle|bundle.database);
+        for (id, plain, document, table) in [
+            ("chat_plan", "Спланировать день", "План по документу", "Перенести и спланировать"),
+            ("chat_gap", "Перенести задачу", "Краткий пересказ", "Что есть в базе?"),
+            ("chat_steps", "Создать задачу", "Извлечь задачи", "Сверить с моим планом"),
         ] {
             let btn = view(env, a, root, id)?;
-            button_text(env, &btn, if with_file { document } else { plain })?;
+            button_text(env, &btn, if database {table} else if with_file { document } else { plain })?;
         }
         let title = if !feed {
             "Ассистент".into()
@@ -1141,11 +1242,15 @@ impl Views {
         };
         for (id, value) in [
             ("chat_model", title),
-            ("chat_import", if s.transferred.is_some() { "Итог" } else { "Импорт" }.into()),
+            ("chat_import", if s.transferred.is_some() { "Итог переноса" } else { "Импорт задач" }.into()),
+            ("chat_contents",if database {"Файл  ⌄"}else{"Состав"}.into()),
             ("chat_action", action.into()),
+            ("chat_access",if s.scope.planner.is_some() {"Отключить поиск по плану"}else{"Разрешить агенту искать в плане"}.into()),
             (
                 "chat_preview",
-                if s.draft.items.is_empty() {
+                if s.scope.planner.is_some() {
+                    if s.draft.items.is_empty(){"План открыт".into()}else{format!("План открыт · {}",s.draft.items.len())}
+                } else if s.draft.items.is_empty() {
                     "План и заметки".into()
                 } else {
                     format!("План · {}",s.draft.items.len())
@@ -1187,7 +1292,9 @@ impl Views {
                 )?;
             }
         }
-        let info = if first_list && s.active {
+        let info = if s.pending.is_some() && s.job.as_ref().is_some_and(|job|job.command==Command::Send && !job.cancel.load(Ordering::Acquire)){
+            ""
+        } else if first_list && s.active {
             "Получаю список моделей…"
         } else if s.reader.is_some() {
             "Читаю файл…"
@@ -1211,6 +1318,7 @@ impl Views {
                 root,
                 "chat_filename",
                 &match &doc.archive {
+                    Some(_) if short || typing => doc.label.clone(),
                     Some(_) if doc.is_export() => {
                         format!("JSON · таблиц {}\n{}", doc.tables().count(), doc.label)
                     }
@@ -1246,7 +1354,7 @@ impl Views {
             if let Some(outcome)=&outcome {
                 outcome
             } else if s.active && archive.is_some_and(|a| a.database) {
-                "«Импорт» перенесёт задачи на телефон после подтверждения. «Обзор» покажет сводку."
+                "Попроси сверить или перенести задачи. Сначала покажу изменения."
             } else if s.active && archive.is_some_and(|a|a.is_video()) {
                 "OpenAI увидит только отмеченные кадры. Видео и звук останутся на устройстве."
             } else if s.active && archive.is_some() {
@@ -1254,7 +1362,7 @@ impl Views {
             } else if s.active && with_file {
                 "При отправке OpenAI получит весь файл, включая метаданные."
             } else if s.active {
-                "Читаю вложения и предлагаю задачи и переносы. Изменения подтверждаешь ты."
+                "Могу найти дела и свободное время, сверить файл с планом и подготовить изменения. Перед записью спрошу подтверждение."
             } else {
                 "Обсуди день с ChatGPT. Планы и заметки отправляются только по твоему выбору."
             },
@@ -1277,16 +1385,29 @@ impl Views {
                 visible(env, &caption, !turn.caption.is_empty())?;
                 set_text(env, &caption, &turn.caption)?;
                 dawn::field(env, a, &row, "chat_question", &turn.question)?;
+                if turn.meta.receipt.is_some() || turn.plan.is_some(){
+                    dawn::field(env,a,&row,"chat_author","DayVector")?;
+                }
+                if let Some(names)=turn.meta.sources.label(){
+                    let label=view(env,a,&row,"chat_sources")?;
+                    set_text(env,&label,&names)?;
+                    visible(env,&label,true)?;
+                }
                 let answer = named_ref(env, a, &row, "chat_answer")?;
-                set_text(env, answer.as_obj(), &turn.answer)?;
-                if let Some(memo)=&turn.plan{
+                chat_text::answer(env, answer.as_obj(), &turn.answer)?;
+                if let Some((id,created))=turn.meta.receipt{
+                    let button=named_ref(env,a,&row,"chat_decision")?;
+                    button_text(env,button.as_obj(),"Открыть результат переноса")?;
+                    visible(env,button.as_obj(),true)?;
+                    self.decisions.push((button,Command::OpenReceipt(id,created)));
+                }else if let Some(memo)=&turn.plan{
                     let current=s.proposal.as_ref().is_some_and(|p|p.id==memo.id());
                     if matches!(memo.decision,Some(PlanDecision::Accepted(_)|PlanDecision::Pending)) && !current {
                         let button=named_ref(env,a,&row,"chat_decision")?;
                         let text=if matches!(memo.decision,Some(PlanDecision::Accepted(_))){format!("{} · Посмотреть",memo.status())}else{memo.status()};
                         button_text(env,button.as_obj(),&text)?;
                         visible(env,button.as_obj(),true)?;
-                        self.decisions.push((button,memo.id()));
+                        self.decisions.push((button,Command::Decision(memo.id())));
                     }else if !current{
                         let status=view(env,a,&row,"chat_decision_state")?;
                         set_text(env,&status,&memo.status())?;
@@ -1416,6 +1537,8 @@ impl Ui {
             ("chat_model", Model),
             ("chat_back", Back),
             ("chat_more", More),
+            ("chat_access", Access),
+            ("chat_manual", Manual),
             ("chat_without", SendWithout),
             ("chat_forget_json", ForgetJson),
             ("chat_fresh", FreshAnalysis),
@@ -1467,6 +1590,8 @@ impl Ui {
         v.messages(env, a, s)?;
         v.render(env, a, s)?;
         self.chat_views = Some(v);
+        if self.chat.waiting.is_some() {return self.panel(env,a,store,Panel::Consent(true));}
+        if self.chat.batch.is_some() {return self.panel(env,a,store,Panel::ConfirmImport);}
         Ok(())
     }
     fn panel(&mut self, env: &mut JNIEnv, a: &JObject, store: &Store, panel: Panel) -> Result<()> {
@@ -1475,9 +1600,11 @@ impl Ui {
         };
         let s = &mut self.chat;
         if panel==Panel::Feed && matches!(v.panel,Panel::Review|Panel::Undo(..)) {
+            s.has_context=has_context(store,s.day).unwrap_or(true);
             s.refresh_decisions(store);
             v.messages(env,a,s)?;
         }
+        if panel != Panel::Consent(true) {s.waiting=None;}
         if panel != Panel::ConfirmImport {
             s.batch = None;
         }
@@ -1532,7 +1659,21 @@ impl Ui {
             "До 20 пар реплик хранятся на устройстве в зашифрованном виде. Длинные диалоги сокращаются. «Новый чат» удаляет историю. После перезапуска файлы подключаются отдельно. Изменения плана требуют выбора и подтверждения. В чат передаётся статус решения. Для отмены открой итог под ответом.");
         let mut info;
         let body = match panel {
-            Panel::ConfirmImport=>("Перенести задачи?",s.batch.as_ref().map_or("",|b|b.preview.as_str())),
+            Panel::MapImport=>("Нужно распознать столбцы","Не удалось автоматически определить задачи. Агент может проверить названия столбцов и выбрать данные для переноса.\n\nВ OpenAI уйдут вопрос, выбранные вложения, структура таблиц и результаты запросов. Показать итог и добавить задачи можно будет только после проверки."),
+            Panel::Consent(resume)=>{
+                let prompt=if resume {"Агенту нужен план для следующего шага. Он продолжит поручение с выбранными вложениями.\n\n"}else{""};
+                info=format!("{prompt}OpenAI сможет получить найденные задачи, сроки и расписание. По запросу доступны описания, чек-листы, подзадачи, проекты, теги и фрагменты заметок «Для ИИ».\n\nИзменения требуют подтверждения. Доступ действует в этом чате до перезапуска приложения. Чтобы отключить его раньше, нажми × у «План открыт».");
+                ("Разрешить поиск по плану?",info.as_str())
+            }
+            Panel::ConfirmImport=>{
+                let batch=s.batch.as_deref();
+                let title=if batch.is_some_and(|b|b.previous_import().is_some()){
+                    "Перенос найден"
+                }else if batch.is_some_and(|b|b.to_add()==0){
+                    "Новых задач нет"
+                }else{"Перенести задачи?"};
+                (title,batch.map_or("",|b|b.preview.as_str()))
+            }
             Panel::Orders=>{
                 for (i,card) in s.orders.iter().enumerate(){
                     env.with_local_frame(20,|env|->Result<()>{
@@ -1547,7 +1688,7 @@ impl Ui {
                         Ok(())
                     })?;
                 }
-                ("Поручения",if s.orders.is_empty(){"Здесь появятся разборы SQLite. Прикрепи базу или ZIP и выбери «Обзор» или «Все строки»."}else{"Нажми на поручение, чтобы продолжить разбор или открыть результат."})
+                ("Поручения",if s.orders.is_empty(){"Здесь появятся разборы SQLite. Прикрепи базу или ZIP, открой меню «Файл» и выбери обзор или разбор всех строк."}else{"Нажми на поручение, чтобы продолжить разбор или открыть результат."})
             }
             Panel::Detail(i)=>{
                 let card=&s.orders[i];
@@ -1582,7 +1723,7 @@ impl Ui {
             }
             Panel::ConfirmAnalysis=>{
                 let size=s.prepared.as_ref().map(|p|p.size).unwrap_or_default();
-                info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nМинимум обращений к модели — {}. Это расходует лимит подписки. Чат можно свернуть. Для продолжения сохраним вопрос и части на телефоне в зашифрованном виде. После разбора останутся вопрос и итог до удаления поручения или выхода из аккаунта. Для каждой строки в файле выбери «В файл».",size.rows,size.parts,size.bytes.div_ceil(1024),size.requests());
+                info=format!("Строк {} · частей {} · около {} КиБ данных.\n\nВ OpenAI уйдут вопрос и все строки доступных таблиц по частям. Скрытые поля и двоичные данные исключены. В тексте могут быть личные данные. Другие вложения не отправляются.\n\nМинимум обращений к модели — {}. Это расходует лимит подписки. Чат можно свернуть. Для продолжения сохраним вопрос и части на телефоне в зашифрованном виде. После разбора останутся вопрос и итог до удаления поручения или выхода из аккаунта. Для выгрузки таблиц открой «Файл» → «Сохранить JSON или TXT».",size.rows,size.parts,size.bytes.div_ceil(1024),size.requests());
                 if let Some(b)=s.draft.file.as_ref().and_then(|d|d.archive.as_ref()){info.push_str(&format!("\n{}",b.skipped));}
                 ("Разобрать все строки?",info.as_str())
             }
@@ -1605,7 +1746,7 @@ impl Ui {
                         })?;
                     }
                 }
-                ("Изменения","Отметь нужные пункты. Время местное. Дедлайны останутся прежними.")
+                ("Изменения","Отметь нужные пункты. Время местное. Срок и время в расписании меняются отдельно.")
             }
             Panel::Feed=>("",""),
             Panel::Models=>{
@@ -1657,7 +1798,7 @@ impl Ui {
                             if f.source.is_some(){info.push_str("\n");info.push_str(&f.label);}
                         }
                         if !items.is_empty(){info.push_str("\n\nДругие файлы в архиве");}
-                        "Состав базы"
+                        "Данные файла"
                     } else if bundle.is_video() {"Кадры видео"} else {"Состав ZIP"}
                 } else {
                     items=v.render_choices(env,a,&mut self.clicks)?;
@@ -1793,6 +1934,11 @@ impl Ui {
             return v.render(env, a, s);
         }
         s.status.clear();
+        if v.panel==Panel::Archive && matches!(c,Import|ExportMenu|Overview|Estimate){
+            if !v.select_archive(env,s)? {return v.render(env,a,s);}
+            self.panel(env,a,store,Panel::Feed)?;
+            return self.chat_command(env,a,store,c);
+        }
         match c {
             Camera => {
                 if s.reader.is_none() {
@@ -1879,6 +2025,7 @@ impl Ui {
             Contents => return self.panel(env, a, store, Panel::Archive),
             Unfile => {
                 s.draft.file = None;
+                s.scope.file=None;
                 s.transferred=None;
                 s.import_request=None;
             }
@@ -1919,12 +2066,31 @@ impl Ui {
                 let _ = env.exception_clear();
                 s.status = "Нужен браузер.".into();
             }
+            Access=>{
+                if s.scope.planner.take().is_some(){
+                    s.shared_notes=None;
+                    s.status="Поиск по плану отключён.".into();
+                    return self.panel(env,a,store,Panel::Feed);
+                }
+                return self.panel(env,a,store,Panel::Consent(false));
+            }
+            Manual=>return self.panel(env,a,store,Panel::Attach),
+            OpenReceipt(id,created)=>{
+                if let Some(r)=store.import_receipt(id)?.filter(|r|r.created==created){
+                    self.import=super::import_ui::Screen::report(r);
+                    return self.push_page(env,a,store,Page::Import)
+                }
+                s.status="Запись о переносе недоступна.".into();
+            }
             More => return self.panel(env, a, store, Panel::Settings),
             Model => return self.panel(env, a, store, Panel::Models),
             Logout => return self.panel(env, a, store, Panel::ConfirmLogout),
             Clear => return self.panel(env, a, store, Panel::ConfirmClear),
             Add => return self.panel(env, a, store, Panel::Attach),
-            Remove => s.draft.items.clear(),
+            Remove => {
+                if s.scope.planner.take().is_some(){s.shared_notes=None;s.status="Поиск по плану отключён.".into();}
+                s.draft.items.clear();
+            }
             FilterContext(group,clear)=>{
                 v.refresh_context(env,a,group,clear)?;
                 return self.panel(env,a,store,Panel::Attach);
@@ -1949,6 +2115,19 @@ impl Ui {
             }
             Action => {
                 match v.panel {
+                    Panel::MapImport=>{self.panel(env,a,store,Panel::Feed)?;return self.chat_command(env,a,store,SendWithout);}
+                    Panel::Consent(resume)=>{
+                        s.scope.planner=Scope::fresh();
+                        let waiting=s.waiting.take();
+                        self.panel(env,a,store,Panel::Feed)?;
+                        if resume && waiting.is_some() {
+                            self.chat.waiting=waiting;
+                            let result=self.chat_command(env,a,store,SendWithout);
+                            self.chat.waiting=None;
+                            return result;
+                        }
+                        return Ok(());
+                    }
                     Panel::Detail(i) if !s.orders[i].finished => {
                         let card = &s.orders[i];
                         let question = card.request.question.clone();
@@ -1972,15 +2151,9 @@ impl Ui {
                         s.begin(env, a, path, DeleteOrder(s.orders[i].id), String::new());
                     }
                     Panel::ConfirmImport => {
-                        if let Some(b)=s.batch.as_ref().filter(|b|b.to_add()==0){
-                            s.transferred=b.receipt(store)?;
-                            if s.transferred.is_some() {
-                                s.status="Эти задачи уже перенесены. Открой «Итог».".into();
-                                if s.import_request.take().as_ref()==Some(&s.draft.text){
-                                    s.draft.text.clear();
-                                    v.replace(env,s)?;
-                                }
-                            }
+                        if s.batch.as_ref().is_some_and(|b|b.to_add()==0 && b.previous_import().is_none()){
+                            s.import_request=None;
+                            s.status="Совпадения уже есть в плане или корзине. Ничего не добавлено.".into();
                             return self.panel(env,a,store,Panel::Feed)
                         }
                         s.begin(env, a, path, CommitImport, String::new());
@@ -2057,6 +2230,14 @@ impl Ui {
                     Panel::Feed if s.proposal.is_some() => {
                         return self.panel(env, a, store, Panel::Review)
                     }
+                    Panel::Feed if s.next_step() => {
+                        s.refresh_decisions(store);
+                        if s.next_step() {
+                            s.draft.text="Продолжи поручение".into();
+                            v.replace(env,s)?;
+                            return self.chat_command(env,a,store,Send);
+                        }
+                    }
                     Panel::ConfirmLogout => {
                         s.begin(env, a, path, Logout, String::new());
                     }
@@ -2066,6 +2247,8 @@ impl Ui {
                             return v.render(env, a, s);
                         }
                         s.history.clear();
+                        s.scope=Scope::default();
+                        s.shared_notes=None;
                         s.import_request=None;
                         s.transferred=None;
                         s.proposal = None;
@@ -2074,28 +2257,7 @@ impl Ui {
                         v.messages(env, a, s)?;
                     }
                     Panel::Archive => {
-                        let flags = v
-                            .options
-                            .iter()
-                            .map(|c| checked(env, &c.check))
-                            .collect::<Result<Vec<_>>>()?;
-                        if let Some(bundle) = s
-                            .draft
-                            .file
-                            .as_mut()
-                            .and_then(|d| Arc::make_mut(d).archive.as_mut())
-                        {
-                            let mut extras = flags.into_iter();
-                            let flags = bundle
-                                .files
-                                .iter()
-                                .map(|f| f.source.is_some() || extras.next().unwrap_or(false))
-                                .collect();
-                            if let Err(msg) = bundle.choose(flags) {
-                                s.status = msg.into();
-                                return v.render(env, a, s);
-                            }
-                        }
+                        if !v.select_archive(env,s)? {return v.render(env,a,s);}
                     }
                     Panel::Attach => {
                         v.capture_choices(env)?;
@@ -2109,14 +2271,18 @@ impl Ui {
                 return self.panel(env, a, store, Panel::Feed);
             }
             Plan | Gap | Steps => {
+                let table=s.draft.file.as_deref().is_some_and(|doc|doc.tables().next().is_some());
                 let prompt = match c {
+                    Plan if table=>"Перенеси задачи из этой базы, затем найди для них время сегодня с учётом встреч и сроков.",
+                    Gap if table=>"Проверь структуру базы. Какие задачи и связи можно перенести, что останется в файле?",
+                    Steps if table=>"Сверь задачи из базы с моим планом. Найди возможные совпадения и важные пропуски. Пока ничего не меняй.",
                     Plan if s.draft.file.is_some()=>"Составь план дня по этому файлу. Предложи задачи с временем, уточни спорные даты.",
                     Gap if s.draft.file.is_some()=>"Кратко перескажи файл, выдели главное и важные даты.",
                     Steps if s.draft.file.is_some()=>"Извлеки из файла задачи. Предложи создать их, не выдумывай сроки.",
                     Plan => {
-                        "Спланируй мой день. Предложи расписание с перерывами для выбранных задач."
+                        "Посмотри мой план на сегодня. Найди свободные промежутки и предложи расписание с учётом встреч и сроков. Оставь время на перерывы."
                     }
-                    Gap => "Перенеси задачу на ",
+                    Gap => "Перенеси задачу ",
                     _ => "Создай задачу ",
                 };
                 if s.draft.text.trim().is_empty() {
@@ -2125,16 +2291,14 @@ impl Ui {
                     s.draft.text = format!("{prompt}\n{}", s.draft.text);
                 }
                 v.replace(env, s)?;
-                if c != Steps
-                    && s.draft.file.is_none()
-                    && s.draft.items.is_empty()
-                    && s.has_context
-                {
-                    return self.panel(env, a, store, Panel::Attach);
-                }
                 dawn::focus(env, a, v.draft.as_obj())?;
             }
             Send | SendWithout => {
+                s.scope.check_notes(store,&mut s.shared_notes);
+                if s.waiting.is_some() && s.scope.planner.is_none(){
+                    s.status="Доступ к плану изменился. Данные не отправлены.".into();
+                    return v.render(env,a,s);
+                }
                 if c==Send && s.draft.file.is_none() && s.reader.is_none()
                     && s.selection.is_none() && crate::conversation::asks_for_source(&s.draft.text)
                 {
@@ -2227,10 +2391,10 @@ impl Ui {
             }
         }
         if let Some(v)=self.chat_views.as_ref().filter(|v|v.panel==Panel::Feed){
-            for (button,id) in &v.decisions{
+            for (button,command) in &v.decisions{
                 if checked(env,button)?{
                     set_bool(env,button.as_obj(),"setChecked",false)?;
-                    return self.chat_command(env,a,store,Command::Decision(*id));
+                    return self.chat_command(env,a,store,*command);
                 }
             }
         }
@@ -2287,6 +2451,7 @@ impl Ui {
                         };
                     }
                     s.draft.file = Some(Arc::new(file));
+                    s.scope.file=None;
                     s.transferred=None;
                     s.import_request=None;
                     if show && s.active && views.as_ref().is_some_and(|v| v.panel == Panel::Feed) {
@@ -2317,9 +2482,9 @@ impl Ui {
         if s.pending.is_some() && s.partial.is_empty() && !job.cancel.load(Ordering::Acquire) {
             if let Some(v)=views.as_mut().filter(|v|v.panel==Panel::Feed){
                 let seconds=job.started.elapsed().as_secs();
-                if v.wait_second!=Some(seconds){
+                if changed || v.wait_second!=Some(seconds){
                     if let Some(answer)=&v.answer{
-                        set_text(env,answer.as_obj(),&format!("Жду ответ · {}",crate::dictation::clock(seconds)))?;
+                        set_text(env,answer.as_obj(),&s.waiting_label())?;
                     }
                     v.wait_second=Some(seconds);
                 }
@@ -2330,7 +2495,7 @@ impl Ui {
                 v.render(env, a, s)?;
             }
         }
-        if before != s.partial.len() {
+        if !s.partial.is_empty() && (changed || before != s.partial.len()) {
             if let Some(answer) = views.as_mut().and_then(|v| {
                 v.dirty = true;
                 v.answer.as_ref()
@@ -2347,7 +2512,8 @@ impl Ui {
             Err(_) => Err("Запрос прерван."),
             Ok(r) => r,
         };
-        let proposal=job.proposal.get().cloned().unwrap_or(Ok(None));
+        let proposal=job.proposal.get().cloned();
+        let meta=job.meta;
         let cmd = job.command;
         let paused = job.cancel.load(Ordering::Acquire);
         let saved = job.checkpoint.load(Ordering::Acquire);
@@ -2361,7 +2527,7 @@ impl Ui {
             v.capture(env, s)?;
         }
         let mut reset = false;
-        let unsaved = matches!(&result, Ok(Outcome::Unsaved(_)));
+        let unsaved = matches!(&result, Ok(Outcome::Unsaved(..)));
         match result {
             Ok(Outcome::Orders(cards)) => {
                 s.orders = cards;
@@ -2378,34 +2544,52 @@ impl Ui {
             }
             Ok(Outcome::Attached(doc, msg)) => {
                 s.draft.file = Some(doc);
+                s.scope.file=None;
                 s.transferred=None;
                 s.import_request=None;
                 s.last_json = true;
                 s.status = msg;
             }
             Ok(Outcome::Saved(msg)) => s.status = msg,
-            Ok(Outcome::Imported(report)) => {
+            Ok(Outcome::Imported(report,turn,persisted)) => {
                 if s.import_request.take().as_ref()==Some(&s.draft.text) {
                     s.draft.text.clear();
                     reset=true;
                 }
-                s.status=if let Some(r)=&report {
-                    if s.history.is_empty() {
-                        "В вопрос по этой базе войдут и счётчики переноса.".into()
-                    } else {
-                        format!("Добавлено {} · совпадений {} · пропущено {}. Счётчики войдут в вопрос по базе.",r.added,r.existing,r.skipped)
-                    }
-                } else {
-                    "Задачи сохранены. История и отмена в настройках → «Импорт задач».".into()
-                };
+                if let Some(t)=turn {
+                    s.history.push(t);
+                    if s.history.len()>20{s.history.remove(0);}
+                    s.proposal=None;
+                    reset=true;
+                    if !persisted{s.status="Не удалось сохранить сообщение. Итог доступен в настройках импорта.".into();}
+                }else if report.is_some(){
+                    s.status="Перенос уже есть в истории. Задачи не дублировались.".into();
+                }else {
+                    s.status="Задачи сохранены. История и отмена в настройках → «Импорт задач».".into();
+                }
                 s.transferred=report;
                 s.has_context=has_context(store,s.day).unwrap_or(true);
             }
-            Ok(Outcome::Import(batch)) => {
-                if views.is_some() {
-                    s.batch = Some(Arc::new(batch));
-                    return self.panel(env, a, store, Panel::ConfirmImport);
+            Ok(outcome @ (Outcome::Import(..)|Outcome::Permission(_)))=>{
+                let mut can_resume=false;
+                if let Some(mut q)=s.pending.take(){
+                    if matches!(outcome,Outcome::Import(..)){s.import_request=Some(q.text.clone());}
+                    can_resume=s.draft.text.is_empty();
+                    if !can_resume { q.text.push_str("\n\n");q.text.push_str(&s.draft.text); }
+                    s.draft=q;
+                    s.partial.clear();
+                    if let Some(v)=views.as_mut(){v.replace(env,s)?;v.messages(env,a,s)?;}
                 }
+                let panel=match outcome{
+                    Outcome::Import(batch,next)=>{s.batch=Some(Arc::new(batch));s.import_continue=next;Panel::ConfirmImport},
+                    Outcome::Permission(lookup)=>{
+                        if can_resume {s.waiting=Some(Rc::new(std::cell::Cell::new(Some(lookup))));}
+                        Panel::Consent(can_resume)
+                    }
+                    _=>unreachable!()
+                };
+                if views.is_some(){return self.panel(env,a,store,panel);}
+                if panel==Panel::Consent(false){s.status="Дополни поручение и отправь заново. Данные не изменены.".into();}
             }
             Ok(Outcome::Estimate(prepared, cards)) => {
                 if views.is_some() {
@@ -2429,7 +2613,8 @@ impl Ui {
                 s.remember(env, &self.private_dir);
                 s.active = true;
             }
-            Ok(Outcome::Answer(answer) | Outcome::Unsaved(answer)) => {
+            Ok(Outcome::Answer(answer,sources) | Outcome::Unsaved(answer,sources)) => {
+                let meta=Meta{sources,..meta};
                 if unsaved {
                     s.status = "Ответ получен, но сохранить историю не удалось.".into();
                 }
@@ -2437,10 +2622,7 @@ impl Ui {
                     if s.draft.file.is_none() {
                         s.draft.file = q.file.as_deref().and_then(|f| f.follow_up());
                     }
-                    let plan=match proposal{
-                        Ok(p)=>p,
-                        Err(msg)=>{s.status=msg.into();None}
-                    };
+                    let plan=proposal;
                     s.proposal=plan.as_ref().and_then(|m|Proposal::restore(m).ok());
                     let shown = crate::proposal::visible_text(&answer).trim();
                     let answer = if !shown.is_empty() {
@@ -2451,6 +2633,7 @@ impl Ui {
                         "Попроси уточнить предложение.".into()
                     };
                     s.history.push(Turn {
+                        meta,
                         plan,
                         caption: s.turn_label(&q,cmd),
                         question: q.text,
@@ -2459,11 +2642,8 @@ impl Ui {
                     if s.history.len() > 20 {
                         s.history.remove(0);
                     }
-                    if let Some(last) = views.as_mut().and_then(|v| {
-                        v.dirty = true;
-                        v.answer.as_ref()
-                    }) {
-                        set_text(env, last.as_obj(), &s.history.last().unwrap().answer)?;
+                    if let Some(v)=views.as_mut(){
+                        v.messages(env,a,s)?;
                     }
                 }
             }
@@ -2482,6 +2662,12 @@ impl Ui {
                 .into();
             }
             Err(msg) => {
+                if cmd==Command::Import && !paused && s.active && views.is_some()
+                    && s.import_request.as_ref()==Some(&s.draft.text)
+                    && ["Не нашёл непустую таблицу","В файле несколько равнозначных","В таблице нет названия","Нет подходящих задач"].iter().any(|p|msg.starts_with(p))
+                {
+                    return self.panel(env,a,store,Panel::MapImport);
+                }
                 s.status = msg.into();
                 if cmd == Command::Login {
                     match load(env, &self.private_dir.join("assistant.sealed")) {
@@ -2533,7 +2719,9 @@ impl Ui {
 
 impl Ui {
     pub(super) fn accept_photo(&mut self, photo:crate::document::Document) {
+        self.chat.waiting=None;
         self.chat.draft.file=Some(Arc::new(photo));
+        self.chat.scope.file=None;
         self.chat.transferred=None;
         self.chat.import_request=None;
         self.chat.batch=None;
@@ -2541,12 +2729,16 @@ impl Ui {
         self.chat.status="Фото готово. Оно уйдёт в OpenAI, когда ты отправишь сообщение.".into();
     }
     pub(in crate::android) fn open_chat_text(&mut self, content: String) {
+        self.chat.waiting=None;
+        self.chat.batch=None;
         match crate::conversation::shared_draft(&content) {
             Ok(text) => self.chat.draft.text = text.into(),
             Err(msg) => self.chat.status = msg.into(),
         }
     }
     pub(in crate::android) fn open_chat_file(&mut self, input: Result<chat_file::Reader>) {
+        self.chat.waiting=None;
+        self.chat.batch=None;
         match input {
             Ok(reader) => {
                 self.chat.reader = Some(Rc::new(reader));
